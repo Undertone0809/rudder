@@ -1,18 +1,4 @@
 import { Button } from "@/components/ui/button";
-import {
-  closestCenter,
-  DndContext,
-  KeyboardSensor,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from "@dnd-kit/core";
-import {
-  horizontalListSortingStrategy,
-  SortableContext,
-  sortableKeyboardCoordinates,
-} from "@dnd-kit/sortable";
 import type { CreateConfigValues, ModelFallbackConfig } from "@rudderhq/agent-runtime-utils";
 import type {
   Agent
@@ -23,7 +9,7 @@ import {
   AGENT_RUN_CONCURRENCY_MIN
 } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Heart, Plus } from "lucide-react";
+import { Heart } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getUIAdapter } from "../agent-runtimes";
 import { agentsApi } from "../api/agents";
@@ -31,7 +17,6 @@ import { assetsApi } from "../api/assets";
 import { secretsApi } from "../api/secrets";
 import { useOrganization } from "../context/OrganizationContext";
 import { queryKeys } from "../lib/queryKeys";
-import { resolveRuntimeModels } from "../lib/runtime-models";
 import { cn } from "../lib/utils";
 import {
   CollapsibleSection,
@@ -42,8 +27,32 @@ import {
   ToggleField,
   ToggleWithNumber
 } from "./agent-config-primitives";
-import { AdapterEnvironmentError, AdapterEnvironmentResult, SortableRuntimeProviderCard } from "./AgentConfigForm.environment";
-import { AgentConfigFormProps, applyRuntimeChainOrder, createValuesForRuntime, defaultConfigForRuntime, defaultFallbackItemForChain, defaultModelForRuntime, emptyOverlay, formatRuntimeEnvironmentLabel, hasClearedConfigValue, inputClass, isOverlayDirty, LOCAL_MODEL_RUNTIME_TYPES, normalizeModelFallbacksForEditor, omitClearedConfigValues, Overlay, primaryModelFallbackKey, runtimeChainItemsFromConfig, RuntimeEnvironmentStatus, RuntimeEnvironmentTestItemResult, RuntimeEnvironmentTestTarget, runtimeProviderItemClassName, runtimeProviderRailClassName, thinkingEffortKeyForRuntime } from "./AgentConfigForm.helpers";
+import {
+  type AgentConfigFormProps,
+  type applyRuntimeChainOrder,
+  createValuesForRuntime,
+  defaultConfigForRuntime,
+  defaultFallbackItemForChain,
+  emptyOverlay,
+  hasClearedConfigValue,
+  inputClass,
+  isOverlayDirty,
+  LOCAL_MODEL_RUNTIME_TYPES,
+  normalizeModelFallbacksForEditor,
+  omitClearedConfigValues,
+  type Overlay,
+  primaryModelFallbackKey,
+  runtimeChainItemsFromConfig,
+  type RuntimeEnvironmentTestItemResult,
+  thinkingEffortKeyForRuntime,
+} from "./AgentConfigForm.helpers";
+import {
+  renderEnvironmentResults,
+  RuntimeChain,
+  runtimeEnvironmentTargets,
+  testRuntimeTargets,
+  useRuntimeChainSensors,
+} from "./AgentConfigForm.runtime-chain";
 import { MarkdownEditor } from "./MarkdownEditor";
 
 /* ---- Create mode values ---- */
@@ -201,9 +210,9 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
   const isLocal = LOCAL_MODEL_RUNTIME_TYPES.includes(agentRuntimeType as (typeof LOCAL_MODEL_RUNTIME_TYPES)[number]);
   const uiAdapter = useMemo(() => getUIAdapter(agentRuntimeType), [agentRuntimeType]);
 
-  // Fetch adapter models for the effective adapter type
+  // Keep the model data subscription here for refreshes. Each card resolves its own options.
   const {
-    data: fetchedModels,
+    data: _fetchedModels,
     error: fetchedModelsError,
   } = useQuery({
     queryKey: selectedOrganizationId
@@ -212,11 +221,6 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
     queryFn: () => agentsApi.adapterModels(selectedOrganizationId!, agentRuntimeType),
     enabled: Boolean(selectedOrganizationId),
   });
-  const models = useMemo(
-    () => resolveRuntimeModels(agentRuntimeType, fetchedModels, externalModels),
-    [agentRuntimeType, fetchedModels, externalModels],
-  );
-
   const { data: adapterAvailability = [] } = useQuery({
     queryKey: selectedOrganizationId
       ? queryKeys.agents.adapterAvailability(selectedOrganizationId)
@@ -225,24 +229,7 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
     enabled: Boolean(selectedOrganizationId),
   });
 
-  /** Props passed to adapter-specific config field components */
-  const adapterFieldProps = {
-    mode,
-    isCreate,
-    agentRuntimeType,
-    values: isCreate ? props.values : null,
-    set: isCreate ? (patch: Partial<CreateConfigValues>) => props.onChange(patch) : null,
-    config,
-    eff: eff as <T>(group: "agentRuntimeConfig", field: string, original: T) => T,
-    mark: mark as (group: "agentRuntimeConfig", field: string, value: unknown) => void,
-    models,
-    hideInstructionsFile,
-  };
-
-  // Section toggle state — advanced always starts collapsed
-  const [configurationAdvancedOpen, setConfigurationAdvancedOpen] = useState(false);
   const [runPolicyAdvancedOpen, setRunPolicyAdvancedOpen] = useState(false);
-  // Popover state for top-level selectors that still live outside provider cards.
 
   // Create mode helpers
   const val = isCreate ? props.values : null;
@@ -278,13 +265,9 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
     primaryModel: currentModelId,
     primaryConfig: currentPrimaryRuntimeConfig,
   }), [agentRuntimeType, currentModelId, currentPrimaryRuntimeConfig]);
-  const runtimeChainSensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
+  const runtimeChainSensors = useRuntimeChainSensors();
 
-  function applyRuntimeChainReorder(activeId: string, overId: string) {
-    const nextRuntimeChain = applyRuntimeChainOrder(runtimeChainItems, activeId, overId);
+  function applyRuntimeChainReorder(nextRuntimeChain: ReturnType<typeof applyRuntimeChainOrder>) {
     const primaryPatch = {
       ...nextRuntimeChain.primary.config,
       model: nextRuntimeChain.primary.model,
@@ -310,62 +293,21 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
     }));
   }
 
-  function handleRuntimeChainDragEnd(event: DragEndEvent) {
-    const overId = event.over?.id;
-    if (!overId || event.active.id === overId) return;
-    applyRuntimeChainReorder(String(event.active.id), String(overId));
-  }
-
-  function buildRuntimeEnvironmentTestTargets(): RuntimeEnvironmentTestTarget[] {
-    const primaryConfig = { ...buildAdapterConfigForTest() };
-    if (agentRuntimeType !== "codex_local" && agentRuntimeType !== "hermes_local") {
-      delete primaryConfig.modelFallbacks;
-    }
-    return [
-      {
-        key: "primary",
-        title: "Primary",
-        runtimeType: agentRuntimeType,
-        model: currentModelId,
-        config: {
-          ...primaryConfig,
-          ...(currentModelId ? { model: currentModelId } : {}),
-        },
-      },
-      ...currentFallbackModels.map((fallback, index) => ({
-        key: `fallback-${index}`,
-        title: `Fallback ${index + 1}`,
-        runtimeType: fallback.agentRuntimeType,
-        model: fallback.model,
-        config: {
-          ...(fallback.config ?? {}),
-          ...(fallback.model ? { model: fallback.model } : {}),
-        },
-      })),
-    ];
-  }
-
   const testRuntimeChain = useMutation({
     mutationFn: async (): Promise<RuntimeEnvironmentTestItemResult[]> => {
       if (!selectedOrganizationId) {
         throw new Error("Select a organization to test runtime environment");
       }
-      const targets = buildRuntimeEnvironmentTestTargets();
-      const results: RuntimeEnvironmentTestItemResult[] = [];
-      for (const target of targets) {
-        try {
-          const result = await agentsApi.testEnvironment(selectedOrganizationId, target.runtimeType, {
-            agentRuntimeConfig: target.config,
-          });
-          results.push({ ...target, result });
-        } catch (error) {
-          results.push({
-            ...target,
-            error: error instanceof Error ? error : new Error(String(error)),
-          });
-        }
+      const primaryConfig = { ...buildAdapterConfigForTest() };
+      if (agentRuntimeType !== "codex_local" && agentRuntimeType !== "hermes_local") {
+        delete primaryConfig.modelFallbacks;
       }
-      return results;
+      return testRuntimeTargets(selectedOrganizationId, runtimeEnvironmentTargets(
+        agentRuntimeType,
+        currentModelId,
+        { ...primaryConfig, ...(currentModelId ? { model: currentModelId } : {}) },
+        currentFallbackModels,
+      ));
     },
   });
 
@@ -373,12 +315,10 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
     return new Map((testRuntimeChain.data ?? []).map((item) => [item.key, item]));
   }, [testRuntimeChain.data]);
 
-  function runtimeEnvironmentStatusFor(key: string): RuntimeEnvironmentStatus | undefined {
-    if (testRuntimeChain.isPending) return "testing";
-    const item = runtimeEnvironmentResultsByKey.get(key);
-    if (!item) return undefined;
-    if (item.error) return "error";
-    return item.result?.status;
+  function clearEffort(runtimeType: string) {
+    return runtimeType === "codex_local"
+      ? { modelReasoningEffort: undefined, reasoningEffort: undefined }
+      : { [thinkingEffortKeyForRuntime(runtimeType)]: undefined };
   }
 
   function updateFallbackModels(next: ModelFallbackConfig[]) {
@@ -392,31 +332,82 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
       mark("agentRuntimeConfig", "modelFallbacks", normalized);
     }
   }
-  const codexSearchEnabled = agentRuntimeType === "codex_local"
-    ? (isCreate ? Boolean(val!.search) : eff("agentRuntimeConfig", "search", Boolean(config.search)))
-    : false;
-  const effectiveRuntimeConfig = useMemo(() => {
-    if (isCreate) {
-      return {
-        heartbeat: {
-          enabled: val!.heartbeatEnabled,
-          intervalSec: val!.intervalSec,
-          preflightEnabled: val!.preflightEnabled,
-          maxConcurrentRuns: val!.maxConcurrentRuns,
-        },
-      };
-    }
-    const mergedHeartbeat = {
-      ...(runtimeConfig.heartbeat && typeof runtimeConfig.heartbeat === "object"
-        ? runtimeConfig.heartbeat as Record<string, unknown>
-        : {}),
-      ...overlay.heartbeat,
-    };
-    return {
-      ...runtimeConfig,
-      heartbeat: mergedHeartbeat,
-    };
-  }, [isCreate, overlay.heartbeat, runtimeConfig, val]);
+
+  function renderPromptTemplate() {
+    return (
+      <>
+        <Field label="Prompt Template" hint={help.promptTemplate}>
+          <MarkdownEditor
+            value={isCreate
+              ? val!.promptTemplate
+              : eff("agentRuntimeConfig", "promptTemplate", String(config.promptTemplate ?? ""))}
+            onChange={(value) => isCreate
+              ? set!({ promptTemplate: value })
+              : mark("agentRuntimeConfig", "promptTemplate", value ?? "")}
+            placeholder={isCreate
+              ? "# SOUL.md\n\nYou are agent {{ agent.name }}. Your role is {{ agent.role }}..."
+              : "Use this only for compact per-run task framing..."}
+            contentClassName="min-h-[88px] text-sm font-mono"
+            imageUploadHandler={async (file) => {
+              const namespace = isCreate ? "agents/drafts/prompt-template" : `agents/${props.agent.id}/prompt-template`;
+              const asset = await uploadMarkdownImage.mutateAsync({ file, namespace });
+              return asset.contentPath;
+            }}
+          />
+        </Field>
+        <div
+          data-testid="prompt-template-helper"
+          className="rounded-md border border-border/70 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        >
+          {isCreate
+            ? "For new local agents, Rudder materializes this as SOUL.md in the managed instructions bundle. Define role, scope, responsibilities, boundaries, and voice; leave Rudder's shared operating contract out."
+            : "Prompt template is replayed on every heartbeat for existing runtime configs. Keep it compact and dynamic to avoid recurring token cost and cache churn."}
+        </div>
+      </>
+    );
+  }
+
+  function renderRunPolicy() {
+    const enabled = isCreate ? val!.heartbeatEnabled : eff("heartbeat", "enabled", heartbeat.enabled !== false);
+    return (
+      <>
+        <ToggleWithNumber
+          label="Heartbeat on interval"
+          description={help.heartbeatInterval}
+          checked={enabled}
+          onCheckedChange={(v) => isCreate ? set!({ heartbeatEnabled: v }) : mark("heartbeat", "enabled", v)}
+          number={isCreate ? val!.intervalSec : eff("heartbeat", "intervalSec", Number(heartbeat.intervalSec ?? 300))}
+          onNumberChange={(v) => isCreate ? set!({ intervalSec: v }) : mark("heartbeat", "intervalSec", v)}
+          numberLabel="sec"
+          numberPrefix="Run heartbeat every"
+          showNumber={enabled}
+        />
+        <Field label="Agent run concurrency" description={help.maxConcurrentRuns}>
+          <DraftNumberInput
+            value={isCreate
+              ? val!.maxConcurrentRuns
+              : eff("heartbeat", "maxConcurrentRuns", Number(heartbeat.maxConcurrentRuns ?? AGENT_RUN_CONCURRENCY_DEFAULT))}
+            onCommit={(v) => isCreate ? set!({ maxConcurrentRuns: v }) : mark("heartbeat", "maxConcurrentRuns", v)}
+            immediate
+            min={AGENT_RUN_CONCURRENCY_MIN}
+            max={AGENT_RUN_CONCURRENCY_MAX}
+            step={1}
+            aria-label="Agent run concurrency"
+            className={inputClass}
+          />
+        </Field>
+        <ToggleField
+          label="Preflight before timer run"
+          description={help.heartbeatPreflight}
+          checked={isCreate
+            ? val!.preflightEnabled
+            : eff("heartbeat", "preflightEnabled", heartbeat.preflightEnabled !== false && heartbeat.timerPreflightEnabled !== false)}
+          onChange={(v) => isCreate ? set!({ preflightEnabled: v }) : mark("heartbeat", "preflightEnabled", v)}
+        />
+      </>
+    );
+  }
+
   return (
     <div className={cn("relative", cards && "space-y-6")}>
       {/* ---- Floating Save button (edit mode, when dirty) ---- */}
@@ -476,33 +467,7 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
                 }}
               />
             </Field>
-            {isLocal && !props.hidePromptTemplate && (
-              <>
-                <Field label="Prompt Template" hint={help.promptTemplate}>
-                  <MarkdownEditor
-                    value={eff(
-                      "agentRuntimeConfig",
-                      "promptTemplate",
-                      String(config.promptTemplate ?? ""),
-                    )}
-                    onChange={(v) => mark("agentRuntimeConfig", "promptTemplate", v ?? "")}
-                    placeholder="Use this only for compact per-run task framing..."
-                    contentClassName="min-h-[88px] text-sm font-mono"
-                    imageUploadHandler={async (file) => {
-                      const namespace = `agents/${props.agent.id}/prompt-template`;
-                      const asset = await uploadMarkdownImage.mutateAsync({ file, namespace });
-                      return asset.contentPath;
-                    }}
-                  />
-                </Field>
-                <div
-                  data-testid="prompt-template-helper"
-                  className="rounded-md border border-border/70 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
-                >
-                  Prompt template is replayed on every heartbeat for existing runtime configs. Keep it compact and dynamic to avoid recurring token cost and cache churn.
-                </div>
-              </>
-            )}
+            {isLocal && !props.hidePromptTemplate && renderPromptTemplate()}
           </div>
         </div>
       )}
@@ -539,207 +504,74 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
           {testRuntimeChain.data && (
             <div className="space-y-2">
               <div className="text-xs font-medium text-muted-foreground">Runtime chain environment</div>
-              {testRuntimeChain.data.map((item) =>
-                item.result ? (
-                  <AdapterEnvironmentResult
-                    key={item.key}
-                    result={item.result}
-                    label={formatRuntimeEnvironmentLabel(item)}
-                  />
-                ) : (
-                  <AdapterEnvironmentError
-                    key={item.key}
-                    label={formatRuntimeEnvironmentLabel(item)}
-                    message={item.error?.message ?? "Environment test failed"}
-                  />
-                ),
-              )}
+              {renderEnvironmentResults(testRuntimeChain.data)}
             </div>
           )}
 
-          <DndContext
+          <RuntimeChain
+            items={runtimeChainItems}
             sensors={runtimeChainSensors}
-            collisionDetection={closestCenter}
-            onDragEnd={handleRuntimeChainDragEnd}
-          >
-            <SortableContext
-              items={runtimeChainItems.map((item) => item.id)}
-              strategy={horizontalListSortingStrategy}
-            >
-              <div className={runtimeProviderRailClassName}>
-                {runtimeChainItems.map((item, chainIndex) => {
-                  if (chainIndex === 0) {
-                    return (
-                      <SortableRuntimeProviderCard
-                        key={item.id}
-                        sortableId={item.id}
-                        canDrag={runtimeChainItems.length > 1}
-                        title="Primary"
-                        className={runtimeProviderItemClassName}
-                        runtimeType={agentRuntimeType}
-                        model={currentModelId}
-                        config={currentPrimaryRuntimeConfig}
-                        selectedOrganizationId={selectedOrganizationId}
-                        externalModels={externalModels}
-                        availableSecrets={availableSecrets}
-                        onCreateSecret={(name, value) => createSecret.mutateAsync({ name, value })}
-                        hideRuntimeType={!showAdapterTypeField}
-                        hideInstructionsFile={hideInstructionsFile}
-                        createValues={isCreate ? val! : null}
-                        createSet={isCreate ? set : null}
-                        adapterAvailability={adapterAvailability}
-                        onRuntimeTypeChange={(nextRuntimeType) => {
-                          if (isCreate) {
-                            set!(createValuesForRuntime(nextRuntimeType, "create"));
-                            return;
-                          }
-                          setOverlay((prev) => ({
-                            ...prev,
-                            agentRuntimeType: nextRuntimeType,
-                            agentRuntimeConfig: {
-                              ...defaultConfigForRuntime(nextRuntimeType),
-                              ...(nextRuntimeType === "hermes_local" ? {} : { modelFallbacks: [] }),
-                            },
-                          }));
-                        }}
-                        onModelChange={(model, clearThinkingEffort) => {
-                          const normalizedFallbacks = normalizeModelFallbacksForEditor(
-                            currentFallbackModels,
-                            primaryModelFallbackKey(agentRuntimeType, model),
-                          );
-                          if (isCreate) {
-                            set!({
-                              model,
-                              modelFallbacks: normalizedFallbacks,
-                              ...(clearThinkingEffort ? { thinkingEffort: "" } : {}),
-                            });
-                          } else {
-                            markAgentRuntimeConfigPatch({
-                              model: model || undefined,
-                              modelFallbacks: normalizedFallbacks,
-                              ...(clearThinkingEffort
-                                ? agentRuntimeType === "codex_local"
-                                  ? { modelReasoningEffort: undefined, reasoningEffort: undefined }
-                                : { [thinkingEffortKeyForRuntime(agentRuntimeType)]: undefined }
-                                : {}),
-                            });
-                          }
-                        }}
-                        onConfigFieldChange={(field, value) =>
-                          isCreate
-                            ? set!({ [field]: value } as Partial<CreateConfigValues>)
-                            : mark("agentRuntimeConfig", field, value)
-                        }
-                        onConfigPatchChange={(patch) => {
-                          if (isCreate) {
-                            set!(patch as Partial<CreateConfigValues>);
-                          } else {
-                            markAgentRuntimeConfigPatch(patch);
-                          }
-                        }}
-                        environmentStatus={runtimeEnvironmentStatusFor("primary")}
-                        triggerTestId="agent-primary-model"
-                      />
-                    );
-                  }
-                  const fallbackIndex = chainIndex - 1;
-                  const fallback = currentFallbackModels[fallbackIndex];
-                  if (!fallback) return null;
-                  return (
-                    <SortableRuntimeProviderCard
-                      key={item.id}
-                      sortableId={item.id}
-                      canDrag={runtimeChainItems.length > 1}
-                      title={`Fallback ${fallbackIndex + 1}`}
-                      className={runtimeProviderItemClassName}
-                      runtimeType={fallback.agentRuntimeType}
-                      model={fallback.model}
-                      config={{ ...(fallback.config ?? {}), model: fallback.model }}
-                      selectedOrganizationId={selectedOrganizationId}
-                      externalModels={undefined}
-                      availableSecrets={availableSecrets}
-                      onCreateSecret={(name, value) => createSecret.mutateAsync({ name, value })}
-                      hideInstructionsFile={hideInstructionsFile}
-                      adapterAvailability={adapterAvailability}
-                      onRemove={() =>
-                        updateFallbackModels(currentFallbackModels.filter((_, itemIndex) => itemIndex !== fallbackIndex))
-                      }
-                      onRuntimeTypeChange={(nextRuntimeType) => {
-                        const nextConfig = defaultConfigForRuntime(nextRuntimeType);
-                        const next = [...currentFallbackModels];
-                        next[fallbackIndex] = {
-                          agentRuntimeType: nextRuntimeType,
-                          model: typeof nextConfig.model === "string" ? nextConfig.model : defaultModelForRuntime(nextRuntimeType),
-                          config: nextConfig,
-                        };
-                        updateFallbackModels(next);
-                      }}
-                      onModelChange={(model, clearThinkingEffort) => {
-                        const next = [...currentFallbackModels];
-                        next[fallbackIndex] = {
-                          ...fallback,
-                          model,
-                          config: {
-                            ...(fallback.config ?? {}),
-                            model,
-                            ...(clearThinkingEffort
-                              ? fallback.agentRuntimeType === "codex_local"
-                                ? { modelReasoningEffort: undefined, reasoningEffort: undefined }
-                                : { [thinkingEffortKeyForRuntime(fallback.agentRuntimeType)]: undefined }
-                              : {}),
-                          },
-                        };
-                        updateFallbackModels(next);
-                      }}
-                      onConfigFieldChange={(field, value) => {
-                        const next = [...currentFallbackModels];
-                        next[fallbackIndex] = {
-                          ...fallback,
-                          config: {
-                            ...(fallback.config ?? {}),
-                            [field]: value,
-                          },
-                        };
-                        updateFallbackModels(next);
-                      }}
-                      onConfigPatchChange={(configPatch) => {
-                        const next = [...currentFallbackModels];
-                        next[fallbackIndex] = {
-                          ...fallback,
-                          config: {
-                            ...(fallback.config ?? {}),
-                            ...configPatch,
-                          },
-                        };
-                        updateFallbackModels(next);
-                      }}
-                      environmentStatus={runtimeEnvironmentStatusFor(`fallback-${fallbackIndex}`)}
-                      triggerTestId={`agent-fallback-model-${fallbackIndex + 1}`}
-                    />
-                  );
-                })}
-
-                <button
-                  type="button"
-                  className={cn(
-                    runtimeProviderItemClassName,
-                    "min-h-[180px] rounded-lg border border-dashed border-border/80 px-4 py-4 text-left transition-colors hover:border-primary/50 hover:bg-accent/30",
-                  )}
-                  onClick={() => updateFallbackModels([
-                    ...currentFallbackModels,
-                    defaultFallbackItemForChain(agentRuntimeType, currentFallbackModels),
-                  ])}
-                >
-                  <div className="flex h-full min-h-[140px] flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
-                    <span className="rounded-full border border-border p-2">
-                      <Plus className="h-4 w-4" />
-                    </span>
-                    <span>Add fallback model</span>
-                  </div>
-                </button>
-              </div>
-            </SortableContext>
-          </DndContext>
+            onReorder={applyRuntimeChainReorder}
+            testing={testRuntimeChain.isPending}
+            results={runtimeEnvironmentResultsByKey}
+            clearEffort={clearEffort}
+            cardContext={(_runtimeType, index) => ({
+              selectedOrganizationId,
+              externalModels: index === 0 ? externalModels : undefined,
+              availableSecrets,
+              onCreateSecret: (name, value) => createSecret.mutateAsync({ name, value }),
+              hideInstructionsFile,
+              adapterAvailability,
+              triggerTestId: index === 0 ? "agent-primary-model" : `agent-fallback-model-${index}`,
+            })}
+            primary={{
+              runtimeType: agentRuntimeType,
+              model: currentModelId,
+              config: currentPrimaryRuntimeConfig,
+              hideRuntimeType: !showAdapterTypeField,
+              createValues: val,
+              createSet: set,
+              onRuntimeTypeChange: (nextRuntimeType) => {
+                if (isCreate) {
+                  set!(createValuesForRuntime(nextRuntimeType, "create"));
+                  return;
+                }
+                setOverlay((prev) => ({
+                  ...prev,
+                  agentRuntimeType: nextRuntimeType,
+                  agentRuntimeConfig: {
+                    ...defaultConfigForRuntime(nextRuntimeType),
+                    ...(nextRuntimeType === "hermes_local" ? {} : { modelFallbacks: [] }),
+                  },
+                }));
+              },
+              onModelChange: (model, clearThinkingEffort) => {
+                const modelFallbacks = normalizeModelFallbacksForEditor(
+                  currentFallbackModels,
+                  primaryModelFallbackKey(agentRuntimeType, model),
+                );
+                if (isCreate) {
+                  set!({ model, modelFallbacks, ...(clearThinkingEffort ? { thinkingEffort: "" } : {}) });
+                } else {
+                  markAgentRuntimeConfigPatch({
+                    model: model || undefined,
+                    modelFallbacks,
+                    ...(clearThinkingEffort ? clearEffort(agentRuntimeType) : {}),
+                  });
+                }
+              },
+              onConfigFieldChange: (field, value) => isCreate
+                ? set!({ [field]: value })
+                : mark("agentRuntimeConfig", field, value),
+              onConfigPatchChange: (patch) => isCreate ? set!(patch) : markAgentRuntimeConfigPatch(patch),
+            }}
+            fallbacks={currentFallbackModels}
+            onFallbacksChange={updateFallbackModels}
+            onAddFallback={() => updateFallbackModels([
+              ...currentFallbackModels,
+              defaultFallbackItemForChain(agentRuntimeType, currentFallbackModels),
+            ])}
+          />
 
           {fetchedModelsError && (
             <p className="text-xs text-destructive">
@@ -750,153 +582,62 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
           )}
 
           {/* Prompt template (create mode only — edit mode shows this in Identity) */}
-          {isLocal && isCreate && (
-            <>
-              <Field label="Prompt Template" hint={help.promptTemplate}>
-                <MarkdownEditor
-                  value={val!.promptTemplate}
-                  onChange={(v) => set!({ promptTemplate: v })}
-                  placeholder={"# SOUL.md\n\nYou are agent {{ agent.name }}. Your role is {{ agent.role }}..."}
-                  contentClassName="min-h-[88px] text-sm font-mono"
-                  imageUploadHandler={async (file) => {
-                    const namespace = "agents/drafts/prompt-template";
-                    const asset = await uploadMarkdownImage.mutateAsync({ file, namespace });
-                    return asset.contentPath;
-                  }}
-                />
-              </Field>
-              <div
-                data-testid="prompt-template-helper"
-                className="rounded-md border border-border/70 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
-              >
-                For new local agents, Rudder materializes this as SOUL.md in the managed instructions bundle. Define role, scope, responsibilities, boundaries, and voice; leave Rudder's shared operating contract out.
-              </div>
-            </>
-          )}
+          {isLocal && isCreate && renderPromptTemplate()}
         </div>
 
       </div>
 
       {/* ---- Run Policy ---- */}
-      {isCreate && showCreateRunPolicySection ? (
+      {(!isCreate || showCreateRunPolicySection) && (
         <div className={cn(!cards && "border-b border-border")}>
           {cards
             ? <h3 className="text-sm font-medium flex items-center gap-2 mb-3"><Heart className="h-3 w-3" /> Run Policy</h3>
             : <div className="px-4 py-2 text-xs font-medium text-muted-foreground flex items-center gap-2"><Heart className="h-3 w-3" /> Run Policy</div>
           }
-          <div className={cn(cards ? "border border-border rounded-lg p-4 space-y-3" : "px-4 pb-3 space-y-3")}>
-            <ToggleWithNumber
-              label="Heartbeat on interval"
-              description={help.heartbeatInterval}
-              checked={val!.heartbeatEnabled}
-              onCheckedChange={(v) => set!({ heartbeatEnabled: v })}
-              number={val!.intervalSec}
-              onNumberChange={(v) => set!({ intervalSec: v })}
-              numberLabel="sec"
-              numberPrefix="Run heartbeat every"
-              showNumber={val!.heartbeatEnabled}
-            />
-            <Field label="Agent run concurrency" description={help.maxConcurrentRuns}>
-              <DraftNumberInput
-                value={val!.maxConcurrentRuns}
-                onCommit={(v) => set!({ maxConcurrentRuns: v })}
-                immediate
-                min={AGENT_RUN_CONCURRENCY_MIN}
-                max={AGENT_RUN_CONCURRENCY_MAX}
-                step={1}
-                aria-label="Agent run concurrency"
-                className={inputClass}
-              />
-            </Field>
-            <ToggleField
-              label="Preflight before timer run"
-              description={help.heartbeatPreflight}
-              checked={val!.preflightEnabled}
-              onChange={(v) => set!({ preflightEnabled: v })}
-            />
-          </div>
-        </div>
-      ) : !isCreate ? (
-        <div className={cn(!cards && "border-b border-border")}>
-          {cards
-            ? <h3 className="text-sm font-medium flex items-center gap-2 mb-3"><Heart className="h-3 w-3" /> Run Policy</h3>
-            : <div className="px-4 py-2 text-xs font-medium text-muted-foreground flex items-center gap-2"><Heart className="h-3 w-3" /> Run Policy</div>
-          }
-          <div className={cn(cards ? "border border-border rounded-lg overflow-hidden" : "")}>
-            <div className={cn(cards ? "p-4 space-y-3" : "px-4 pb-3 space-y-3")}>
-              <ToggleWithNumber
-                label="Heartbeat on interval"
-                description={help.heartbeatInterval}
-                checked={eff("heartbeat", "enabled", heartbeat.enabled !== false)}
-                onCheckedChange={(v) => mark("heartbeat", "enabled", v)}
-                number={eff("heartbeat", "intervalSec", Number(heartbeat.intervalSec ?? 300))}
-                onNumberChange={(v) => mark("heartbeat", "intervalSec", v)}
-                numberLabel="sec"
-                numberPrefix="Run heartbeat every"
-                showNumber={eff("heartbeat", "enabled", heartbeat.enabled !== false)}
-              />
-              <Field label="Agent run concurrency" description={help.maxConcurrentRuns}>
-                <DraftNumberInput
-                  value={eff(
-                    "heartbeat",
-                    "maxConcurrentRuns",
-                    Number(heartbeat.maxConcurrentRuns ?? AGENT_RUN_CONCURRENCY_DEFAULT),
-                  )}
-                  onCommit={(v) => mark("heartbeat", "maxConcurrentRuns", v)}
-                  immediate
-                  min={AGENT_RUN_CONCURRENCY_MIN}
-                  max={AGENT_RUN_CONCURRENCY_MAX}
-                  step={1}
-                  aria-label="Agent run concurrency"
-                  className={inputClass}
-                />
-              </Field>
-              <ToggleField
-                label="Preflight before timer run"
-                description={help.heartbeatPreflight}
-                checked={eff(
-                  "heartbeat",
-                  "preflightEnabled",
-                  heartbeat.preflightEnabled !== false && heartbeat.timerPreflightEnabled !== false,
-                )}
-                onChange={(v) => mark("heartbeat", "preflightEnabled", v)}
-              />
+          {isCreate ? (
+            <div className={cn(cards ? "border border-border rounded-lg p-4 space-y-3" : "px-4 pb-3 space-y-3")}>
+              {renderRunPolicy()}
             </div>
-            <CollapsibleSection
-              title="Advanced Run Policy"
-              bordered={cards}
-              open={runPolicyAdvancedOpen}
-              onToggle={() => setRunPolicyAdvancedOpen(!runPolicyAdvancedOpen)}
-            >
-            <div className="space-y-3">
-              <ToggleField
-                label="Wake on demand"
-                description={help.wakeOnDemand}
-                checked={eff(
-                  "heartbeat",
-                  "wakeOnDemand",
-                  heartbeat.wakeOnDemand !== false,
-                )}
-                onChange={(v) => mark("heartbeat", "wakeOnDemand", v)}
-              />
-              <Field label="Cooldown (sec)" description={help.cooldownSec}>
-                <DraftNumberInput
-                  value={eff(
-                    "heartbeat",
-                    "cooldownSec",
-                    Number(heartbeat.cooldownSec ?? 10),
-                  )}
-                  onCommit={(v) => mark("heartbeat", "cooldownSec", v)}
-                  immediate
-                  className={inputClass}
-                />
-              </Field>
+          ) : (
+            <div className={cn(cards ? "border border-border rounded-lg overflow-hidden" : "")}>
+              <div className={cn(cards ? "p-4 space-y-3" : "px-4 pb-3 space-y-3")}>
+                {renderRunPolicy()}
+              </div>
+              <CollapsibleSection
+                title="Advanced Run Policy"
+                bordered={cards}
+                open={runPolicyAdvancedOpen}
+                onToggle={() => setRunPolicyAdvancedOpen(!runPolicyAdvancedOpen)}
+              >
+                <div className="space-y-3">
+                  <ToggleField
+                    label="Wake on demand"
+                    description={help.wakeOnDemand}
+                    checked={eff(
+                      "heartbeat",
+                      "wakeOnDemand",
+                      heartbeat.wakeOnDemand !== false,
+                    )}
+                    onChange={(v) => mark("heartbeat", "wakeOnDemand", v)}
+                  />
+                  <Field label="Cooldown (sec)" description={help.cooldownSec}>
+                    <DraftNumberInput
+                      value={eff(
+                        "heartbeat",
+                        "cooldownSec",
+                        Number(heartbeat.cooldownSec ?? 10),
+                      )}
+                      onCommit={(v) => mark("heartbeat", "cooldownSec", v)}
+                      immediate
+                      className={inputClass}
+                    />
+                  </Field>
+                </div>
+              </CollapsibleSection>
             </div>
-          </CollapsibleSection>
-          </div>
+          )}
         </div>
-      ) : null}
-
+      )}
     </div>
   );
 }

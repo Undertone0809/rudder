@@ -63,25 +63,27 @@ function newViewInstanceId() {
     ?? `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
-function normalizedWorkbenchTarget(
-  target: SidePanelTarget,
-  requestedViewInstanceId?: string,
-): MainWorkbenchTarget | null {
-  if (
-    target.kind !== "automation"
-    && target.kind !== "browser"
-    && target.kind !== "library_directory"
-    && target.kind !== "library_document"
-    && target.kind !== "library_entry"
-    && target.kind !== "library_file"
-    && target.kind !== "local_app"
-  ) {
-    return null;
+function admitTab(
+  action: Extract<MainWorkbenchAction, { type: "session-tab/create" | "saved-tab/open" }>,
+  dispatch: MainWorkbenchContextValue["dispatch"],
+  liveSurfaceRuntime: ReturnType<typeof useOptionalLiveSurfaceRuntime>,
+  liveBrowserCount: () => number,
+): MainWorkbenchAdmission {
+  const { organizationId, tab } = action;
+  if (!organizationId || (action.type === "saved-tab/open" && !action.savedViewId)) {
+    return { admitted: false, reason: "rejected", viewInstanceId: null };
   }
-  const viewInstanceId = requestedViewInstanceId
-    ?? target.viewInstanceId
-    ?? (target.kind === "browser" ? target.tabId : newViewInstanceId());
-  return { ...target, viewInstanceId } as MainWorkbenchTarget;
+  if (
+    tab.target.kind === "browser"
+    && !liveSurfaceRuntime?.hasSurface(tab.runtimeId)
+    && liveBrowserCount() >= MAIN_WORKBENCH_BROWSER_CAPACITY
+  ) {
+    return { admitted: false, reason: "browser_capacity", viewInstanceId: null };
+  }
+  const next = dispatch(action);
+  return next.organizations[organizationId]?.tabsByViewInstanceId[tab.viewInstanceId]
+    ? { admitted: true, reason: null, viewInstanceId: tab.viewInstanceId }
+    : { admitted: false, reason: "rejected", viewInstanceId: null };
 }
 
 export function createMainWorkbenchRuntimeId(
@@ -207,47 +209,22 @@ export function useOrganizationMainWorkbench(organizationId: string | null | und
     normalizedOrganizationId,
   ]);
 
-  const createSessionTab = useCallback((tab: MainWorkbenchTabDraft): MainWorkbenchAdmission => {
-    if (!normalizedOrganizationId) {
-      return { admitted: false, reason: "rejected", viewInstanceId: null };
-    }
-    const atBrowserCapacity = tab.target.kind === "browser"
-      && !liveSurfaceRuntime?.hasSurface(tab.runtimeId)
-      && liveBrowserCount() >= MAIN_WORKBENCH_BROWSER_CAPACITY;
-    if (atBrowserCapacity) {
-      return { admitted: false, reason: "browser_capacity", viewInstanceId: null };
-    }
-    const next = dispatch({
-      type: "session-tab/create",
-      organizationId: normalizedOrganizationId,
-      tab,
-    });
-    const admitted = Boolean(
-      next.organizations[normalizedOrganizationId]?.tabsByViewInstanceId[tab.viewInstanceId],
-    );
-    return admitted
-      ? { admitted: true, reason: null, viewInstanceId: tab.viewInstanceId }
-      : { admitted: false, reason: "rejected", viewInstanceId: null };
-  }, [
+  const createSessionTab = useCallback((tab: MainWorkbenchTabDraft) => admitTab(
+    { type: "session-tab/create", organizationId: normalizedOrganizationId, tab },
     dispatch,
-    liveBrowserCount,
     liveSurfaceRuntime,
-    normalizedOrganizationId,
-  ]);
+    liveBrowserCount,
+  ), [dispatch, liveBrowserCount, liveSurfaceRuntime, normalizedOrganizationId]);
 
   const createSessionBrowser = useCallback((
     input?: Extract<SidePanelTarget, { kind: "browser" }>,
   ): MainWorkbenchAdmission => {
-    const target = normalizedWorkbenchTarget(
-      input ?? {
-        ...createBrowserSidePanelTarget(),
-        tabId: createId(),
-      },
-      input?.viewInstanceId ?? input?.tabId ?? createId(),
-    );
-    if (!target || target.kind !== "browser" || !normalizedOrganizationId) {
+    const browser = input ?? { ...createBrowserSidePanelTarget(), tabId: createId() };
+    const viewInstanceId = input?.viewInstanceId ?? input?.tabId ?? createId();
+    if (browser.kind !== "browser" || !normalizedOrganizationId) {
       return { admitted: false, reason: "rejected", viewInstanceId: null };
     }
+    const target = { ...browser, viewInstanceId };
     return createSessionTab({
       viewInstanceId: target.viewInstanceId,
       runtimeId: createMainWorkbenchRuntimeId(normalizedOrganizationId, target),
@@ -256,37 +233,12 @@ export function useOrganizationMainWorkbench(organizationId: string | null | und
     });
   }, [createId, createSessionTab, normalizedOrganizationId]);
 
-  const openSavedTab = useCallback((
-    savedViewId: string,
-    tab: MainWorkbenchTabDraft,
-  ): MainWorkbenchAdmission => {
-    if (!normalizedOrganizationId || !savedViewId) {
-      return { admitted: false, reason: "rejected", viewInstanceId: null };
-    }
-    const atBrowserCapacity = tab.target.kind === "browser"
-      && !liveSurfaceRuntime?.hasSurface(tab.runtimeId)
-      && liveBrowserCount() >= MAIN_WORKBENCH_BROWSER_CAPACITY;
-    if (atBrowserCapacity) {
-      return { admitted: false, reason: "browser_capacity", viewInstanceId: null };
-    }
-    const next = dispatch({
-      type: "saved-tab/open",
-      organizationId: normalizedOrganizationId,
-      savedViewId,
-      tab,
-    });
-    const admitted = Boolean(
-      next.organizations[normalizedOrganizationId]?.tabsByViewInstanceId[tab.viewInstanceId],
-    );
-    return admitted
-      ? { admitted: true, reason: null, viewInstanceId: tab.viewInstanceId }
-      : { admitted: false, reason: "rejected", viewInstanceId: null };
-  }, [
+  const openSavedTab = useCallback((savedViewId: string, tab: MainWorkbenchTabDraft) => admitTab(
+    { type: "saved-tab/open", organizationId: normalizedOrganizationId, savedViewId, tab },
     dispatch,
-    liveBrowserCount,
     liveSurfaceRuntime,
-    normalizedOrganizationId,
-  ]);
+    liveBrowserCount,
+  ), [dispatch, liveBrowserCount, liveSurfaceRuntime, normalizedOrganizationId]);
 
   const focusTab = useCallback((viewInstanceId: string) => {
     if (!normalizedOrganizationId) return;
@@ -342,20 +294,9 @@ export function useOrganizationMainWorkbench(organizationId: string | null | und
     target: MainWorkbenchTarget,
   ) => {
     if (!normalizedOrganizationId) return;
-    dispatch({
-      type: "runtime/update-target",
-      organizationId: normalizedOrganizationId,
-      runtimeId,
-      viewInstanceId,
-      target,
-    });
-    dispatch({
-      type: "tab/update-target",
-      organizationId: normalizedOrganizationId,
-      runtimeId,
-      viewInstanceId,
-      target,
-    });
+    const update = { organizationId: normalizedOrganizationId, runtimeId, viewInstanceId, target };
+    dispatch({ type: "runtime/update-target", ...update });
+    dispatch({ type: "tab/update-target", ...update });
   }, [dispatch, normalizedOrganizationId]);
 
   const admitRuntime = useCallback((runtime: MainWorkbenchRuntimeDraft) => {

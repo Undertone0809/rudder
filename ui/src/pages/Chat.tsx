@@ -100,7 +100,6 @@ import {
 import { chatErrorToast } from "@/lib/chat-errors";
 import {
   CHAT_FILE_ANNOTATION_REQUEST_EVENT,
-  requestChatFileAnnotationLocation,
   type ChatFileAnnotationRequestDetail,
 } from "@/lib/chat-file-annotation-events";
 import {
@@ -119,7 +118,6 @@ import {
   readChatResponseAnnotationNavigationState,
 } from "@/lib/chat-response-annotation-navigation";
 import {
-  hashChatAnnotationSource,
   restoreLiveChatAnnotationRange,
 } from "@/lib/chat-response-annotation-selection";
 import {
@@ -189,6 +187,7 @@ import {
   nativeFirstSendDraftMatches,
   readNativeFirstSendIntent,
 } from "@/lib/native-chat-first-send-storage";
+import { openChatFileAnnotation } from "@/lib/open-chat-file-annotation";
 import { isOrganizationIntelligenceEnabled } from "@/lib/organization-intelligence";
 import { toOrganizationRelativePath } from "@/lib/organization-routes";
 import {
@@ -198,7 +197,7 @@ import { usePluginMentionCatalog } from "@/lib/plugin-mentions";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "@/lib/router";
 import { latestSideChatAnchor } from "@/lib/side-chat";
-import { chatGenerationScopeKey, type SidePanelTarget } from "@/lib/side-panel-targets";
+import { chatGenerationScopeKey } from "@/lib/side-panel-targets";
 import { resolveTranscriptSkillSidePanelTarget } from "@/lib/transcript-skill-targets";
 import { useNativeChatRecovery } from "@/lib/use-native-chat-recovery";
 import { cn } from "@/lib/utils";
@@ -2523,82 +2522,12 @@ function ChatWorkspace() { const { conversationId } = useParams<{ conversationId
     }
     if (annotation.surface === "workspace_file" || annotation.surface === "local_file") {
       setUnlocatableResponseAnnotationId(null);
-      void (async () => {
-        try {
-          let resolvedPath = annotation.sourceFilePath;
-          let source: string | null = null;
-          if (annotation.surface === "workspace_file") {
-            if (!selectedOrganizationId) throw new Error("No organization selected");
-            if (annotation.sourceLibraryEntryId) {
-              const entry = await organizationsApi.getLibraryEntry(
-                selectedOrganizationId,
-                annotation.sourceLibraryEntryId,
-              );
-              if (entry.status !== "active" || !entry.currentPath) {
-                throw new Error("Library source is unavailable");
-              }
-              resolvedPath = entry.currentPath;
-            }
-            source = (
-              await organizationsApi.readWorkspaceFile(
-                selectedOrganizationId,
-                resolvedPath,
-              )
-            ).content;
-          } else {
-            const desktopShell = readDesktopShell();
-            if (!desktopShell) throw new Error("Desktop file access is unavailable");
-            source = (await desktopShell.previewLocalFile(resolvedPath)).content;
-          }
-          if (
-            source === null
-            || await hashChatAnnotationSource(source) !== annotation.sourceHash
-            || source.slice(
-              Math.max(0, annotation.start - annotation.prefix.length),
-              annotation.start,
-            ) !== annotation.prefix
-            || source.slice(
-              annotation.end,
-              annotation.end + annotation.suffix.length,
-            ) !== annotation.suffix
-          ) {
-            throw new Error("Annotation source changed");
-          }
-          const label = resolvedPath.split(/[\\/]/u).filter(Boolean).at(-1)
-            ?? resolvedPath;
-          requestChatFileAnnotationLocation({
-            surface: annotation.surface,
-            sourceFilePath: resolvedPath,
-            sourceHash: annotation.sourceHash,
-            sourceRenderMode: annotation.sourceRenderMode,
-            start: annotation.start,
-            end: annotation.end,
-          });
-          openSidePanelTargetForContext(
-            resolveCurrentSidePanelChatContextKey(),
-            annotation.surface === "workspace_file"
-              ? {
-                  kind: annotation.sourceLibraryEntryId
-                    ? "library_entry"
-                    : "library_file",
-                  ...(annotation.sourceLibraryEntryId
-                    ? {
-                        entryId: annotation.sourceLibraryEntryId,
-                        path: resolvedPath,
-                      }
-                    : { filePath: resolvedPath }),
-                  label,
-                } as SidePanelTarget
-              : {
-                  kind: "local_file",
-                  filePath: resolvedPath,
-                  label,
-                },
-          );
-        } catch {
-          setUnlocatableResponseAnnotationId(annotation.id);
-        }
-      })();
+      void openChatFileAnnotation(
+        annotation,
+        selectedOrganizationId,
+        (target) => openSidePanelTargetForContext(resolveCurrentSidePanelChatContextKey(), target),
+        () => setUnlocatableResponseAnnotationId(annotation.id),
+      );
       return;
     }
     if (

@@ -212,6 +212,7 @@ test("Messenger resolves issue status when the reference is outside the bounded 
   const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
     data: {
       title: "Issue status fallback chat",
+      initialMessage: { body: "Editor setup." },
       issueCreationMode: "manual_approval",
       planMode: false,
     },

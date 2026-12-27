@@ -1,7 +1,5 @@
 import { useI18n } from "@/context/I18nContext";
-import { useImagePreview } from "@/context/ImagePreviewContext";
 import { translateLegacyString } from "@/i18n/legacyPhrases";
-import { getImagePreviewElementDetails, getImagePreviewName } from "@/lib/image-preview";
 import { useNavigate } from "@/lib/router";
 import { commandsCtx, defaultValueCtx, Editor, editorViewCtx, rootCtx } from "@milkdown/kit/core";
 import { history, redoCommand, undoCommand } from "@milkdown/kit/plugin/history";
@@ -13,19 +11,7 @@ import { Plugin as ProsePlugin, TextSelection } from "@milkdown/kit/prose/state"
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import { $prose, getMarkdown, insert, replaceAll } from "@milkdown/kit/utils";
 import { Milkdown, MilkdownProvider, useEditor, useInstance } from "@milkdown/react";
-import {
-  buildAgentMentionHref,
-  buildAutomationMentionHref,
-  buildChatMentionHref,
-  buildIssueMentionHref,
-  buildLibraryDirectoryMentionHref,
-  buildLibraryDocMentionHref,
-  buildLibraryEntryMentionHref,
-  buildLibraryFileMentionHref,
-  buildProjectMentionHref,
-  resolveKnownWebsiteIcon,
-} from "@rudderhq/shared";
-import { Boxes, FileText, Folder, MessageSquare, Repeat } from "lucide-react";
+import { resolveKnownWebsiteIcon } from "@rudderhq/shared";
 import {
   forwardRef,
   useCallback,
@@ -42,6 +28,7 @@ import {
 import { createPortal } from "react-dom";
 import { useResolvedIssueMentions } from "../hooks/useResolvedIssueMention";
 import { useScrollbarActivityRef } from "../hooks/useScrollbarActivityRef";
+import { mentionTokenDetails } from "../lib/markdown-mention-token";
 import { normalizeRelaxedMarkdownSyntax } from "../lib/markdown-normalize";
 import {
   applyMentionChipDecoration,
@@ -54,10 +41,6 @@ import {
 } from "../lib/mention-chips";
 import { filterMentionOptions } from "../lib/mention-filter";
 import {
-  getMentionMenuPositionForViewport,
-  getMentionPanelPositionForViewport,
-} from "../lib/mention-menu-position";
-import {
   parseSkillReference,
   skillTokenIconInlineStyle,
 } from "../lib/skill-reference";
@@ -66,28 +49,20 @@ import {
   canRequestWebsiteMetadata,
   getWebsiteMetadata,
 } from "../lib/website-metadata-cache";
-import { AgentIcon } from "./AgentIconPicker";
-import {
-  getImageContextMenuTarget,
-  ImageContextMenu,
-  type ImageContextMenuTarget,
-} from "./ImageContextMenu";
 import type { InlineTokenClickEvent, MarkdownEditorProps, MarkdownEditorRef, MentionOption } from "./MarkdownEditor";
-import { ProjectIcon } from "./ProjectIdentity";
-import { StatusIcon } from "./StatusIcon";
+import {
+  findActiveMentionIndex,
+  mentionOptionMap,
+  replaceMentionAt,
+  resolveMentionChip,
+  useMentionControls,
+  useMentionState,
+  type MentionState,
+} from "./MarkdownEditor.mentions";
+import { normalizeVisibleCopyText, useEditorImages } from "./MarkdownEditor.parts";
+import { MarkdownMentionOptions } from "./MarkdownMentionMenu";
 
-export type MentionState = {
-  trigger: "@" | "$";
-  query: string;
-  top: number;
-  left: number;
-  viewportTop: number;
-  viewportBottom: number;
-  viewportLeft: number;
-  textNode: Text;
-  atPos: number;
-  endPos: number;
-};
+export type { MentionState } from "./MarkdownEditor.mentions";
 
 type ProseMirrorTextNode = {
   isText?: boolean;
@@ -255,44 +230,6 @@ function runWhenMilkdownViewReady<T>(command: (ctx: never) => T) {
     if (!getMilkdownProseMirrorView(ctx)) return undefined;
     return command(ctx as never);
   };
-}
-
-function mentionTokenDetails(option: MentionOption, agentMentionIntent?: "reference" | "wake"): { href: string; label: string } | null {
-  if (option.kind === "skill") {
-    if (!option.skillMarkdownTarget || !option.skillRefLabel) return null;
-    return { href: option.skillMarkdownTarget, label: option.skillRefLabel };
-  }
-  if (option.kind === "issue" && option.issueId) {
-    return { href: buildIssueMentionHref(option.issueId, option.issueIdentifier ?? null, null, option.issueStatus ?? null), label: option.name };
-  }
-  if (option.kind === "automation" && option.automationId) {
-    return { href: buildAutomationMentionHref(option.automationId, option.automationTitle ?? option.name), label: option.automationTitle ?? option.name };
-  }
-  if (option.kind === "chat" && option.chatConversationId) {
-    return { href: buildChatMentionHref(option.chatConversationId, option.chatTitle ?? option.name), label: option.name };
-  }
-  if (option.kind === "library_doc" && option.libraryDocumentId) {
-    return {
-      href: buildLibraryDocMentionHref(option.libraryDocumentId, option.libraryDocumentTitle ?? option.name),
-      label: option.name,
-    };
-  }
-  if (option.kind === "library_file" && option.libraryFilePath) {
-    return {
-      href: option.libraryEntryId
-        ? buildLibraryEntryMentionHref(option.libraryEntryId, option.name, option.libraryFilePath)
-        : buildLibraryFileMentionHref(option.libraryFilePath, option.name),
-      label: option.name,
-    };
-  }
-  if (option.kind === "library_directory" && option.libraryDirectoryPath) {
-    return { href: buildLibraryDirectoryMentionHref(option.libraryDirectoryPath, option.name), label: option.name };
-  }
-  if (option.kind === "project" && option.projectId) {
-    return { href: buildProjectMentionHref(option.projectId, option.projectColor ?? null, option.projectIcon ?? null), label: option.name };
-  }
-  const agentId = option.agentId ?? option.id.replace(/^agent:/, "");
-  return { href: buildAgentMentionHref(agentId, option.agentIcon ?? null, agentMentionIntent), label: option.name };
 }
 
 export function mentionMarkdown(option: MentionOption, agentMentionIntent?: "reference" | "wake"): string {
@@ -465,29 +402,7 @@ export function refreshMilkdownMentionTokenStyles(root: HTMLElement | null, ment
       clearMentionChipDecoration(element);
       continue;
     }
-    const mention = parsed.kind === "agent"
-      ? { ...parsed, icon: optionByKey.get(`agent:${parsed.agentId}`)?.agentIcon ?? parsed.icon ?? null }
-      : parsed.kind === "project"
-        ? {
-            ...parsed,
-            color: optionByKey.get(`project:${parsed.projectId}`)?.projectColor ?? parsed.color ?? null,
-            icon: optionByKey.get(`project:${parsed.projectId}`)?.projectIcon ?? parsed.icon ?? null,
-          }
-        : parsed.kind === "issue"
-          ? {
-              ...parsed,
-              ref: optionByKey.get(`issue:${parsed.issueId}`)?.name ?? parsed.ref ?? null,
-              status: optionByKey.get(`issue:${parsed.issueId}`)?.issueStatus ?? parsed.status ?? null,
-            }
-        : parsed.kind === "automation"
-          ? {
-              ...parsed,
-              title: optionByKey.get(`automation:${parsed.automationId}`)?.automationTitle
-                ?? optionByKey.get(`automation:${parsed.automationId}`)?.name
-                ?? parsed.title
-                ?? null,
-            }
-        : parsed;
+    const mention = resolveMentionChip(parsed, optionByKey, "milkdown");
     if (!element.dataset.mentionHref) {
       applyMentionChipDecoration(element, mention);
       element.dataset.mentionHref = href;
@@ -515,26 +430,6 @@ function milkdownSkillDecorationAttrs(href: string, label: string) {
   return attrs;
 }
 
-function mentionOptionMap(mentions: MentionOption[]) {
-  const map = new Map<string, MentionOption>();
-  for (const mention of mentions) {
-    if (mention.kind === "agent") {
-      const agentId = mention.agentId ?? mention.id.replace(/^agent:/, "");
-      map.set(`agent:${agentId}`, mention);
-    }
-    if (mention.kind === "project" && mention.projectId) {
-      map.set(`project:${mention.projectId}`, mention);
-    }
-    if (mention.kind === "issue" && mention.issueId) {
-      map.set(`issue:${mention.issueId}`, mention);
-    }
-    if (mention.kind === "automation" && mention.automationId) {
-      map.set(`automation:${mention.automationId}`, mention);
-    }
-  }
-  return map;
-}
-
 function buildMilkdownTokenDecorations(doc: ProseMirrorDoc, mentions: MentionOption[]) {
   const optionByKey = mentionOptionMap(mentions);
   const decorations: Decoration[] = [];
@@ -560,29 +455,7 @@ function buildMilkdownTokenDecorations(doc: ProseMirrorDoc, mentions: MentionOpt
     const parsed = parseMentionChipHref(href);
     if (parsed) {
       const label = node.text.replace(/^@(?=\S)/, "");
-      const mention = parsed.kind === "agent"
-        ? { ...parsed, icon: optionByKey.get(`agent:${parsed.agentId}`)?.agentIcon ?? parsed.icon ?? null }
-        : parsed.kind === "project"
-          ? {
-              ...parsed,
-              color: optionByKey.get(`project:${parsed.projectId}`)?.projectColor ?? parsed.color ?? null,
-              icon: optionByKey.get(`project:${parsed.projectId}`)?.projectIcon ?? parsed.icon ?? null,
-            }
-          : parsed.kind === "issue"
-            ? {
-                ...parsed,
-                ref: optionByKey.get(`issue:${parsed.issueId}`)?.name ?? parsed.ref ?? null,
-                status: optionByKey.get(`issue:${parsed.issueId}`)?.issueStatus ?? parsed.status ?? null,
-              }
-          : parsed.kind === "automation"
-            ? {
-                ...parsed,
-                title: optionByKey.get(`automation:${parsed.automationId}`)?.automationTitle
-                  ?? optionByKey.get(`automation:${parsed.automationId}`)?.name
-                  ?? parsed.title
-                  ?? null,
-              }
-          : parsed;
+      const mention = resolveMentionChip(parsed, optionByKey, "milkdown");
       decorations.push(Decoration.inline(pos, pos + node.nodeSize, milkdownMentionDecorationAttrs(mention, label, href)));
       return;
     }
@@ -841,14 +714,6 @@ function listMarkdownOptionsForSelection(selection: Selection): FragmentMarkdown
   };
 }
 
-function normalizeVisibleCopyText(value: string) {
-  return value
-    .replace(/\u200B/g, "")
-    .replace(/\u00A0/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 export function shouldCopySelectionAsMarkdown(visibleSelectionText: string) {
   const normalized = visibleSelectionText
     .replace(/\r\n?/g, "\n")
@@ -859,72 +724,6 @@ export function shouldCopySelectionAsMarkdown(visibleSelectionText: string) {
   return normalized.split("\n").some((line, index) => index > 0 && line.trim().length > 0);
 }
 
-function getAllSubstringIndexes(value: string, search: string): number[] {
-  const indexes: number[] = [];
-  let index = value.indexOf(search);
-  while (index !== -1) {
-    indexes.push(index);
-    index = value.indexOf(search, index + search.length);
-  }
-  return indexes;
-}
-
-function countSubstringOccurrences(value: string, search: string): number {
-  return getAllSubstringIndexes(value, search).length;
-}
-
-function commonSuffixLength(a: string, b: string, maxLength: number): number {
-  const limit = Math.min(a.length, b.length, maxLength);
-  let length = 0;
-  while (length < limit && a[a.length - 1 - length] === b[b.length - 1 - length]) {
-    length += 1;
-  }
-  return length;
-}
-
-function commonPrefixLength(a: string, b: string, maxLength: number): number {
-  const limit = Math.min(a.length, b.length, maxLength);
-  let length = 0;
-  while (length < limit && a[length] === b[length]) {
-    length += 1;
-  }
-  return length;
-}
-
-function getVisibleMentionOrdinal(editable: HTMLElement | null, state: MentionState, search: string): number | null {
-  if (!editable || !editable.contains(state.textNode)) return null;
-  const range = document.createRange();
-  range.setStart(editable, 0);
-  range.setEnd(state.textNode, state.atPos);
-  return countSubstringOccurrences(range.toString(), search);
-}
-
-function findActiveMentionIndex(markdown: string, state: MentionState, editable: HTMLElement | null): number {
-  const search = `${state.trigger}${state.query}`;
-  const indexes = getAllSubstringIndexes(markdown, search);
-  if (indexes.length === 0) return -1;
-  if (indexes.length === 1) return indexes[0]!;
-
-  const ordinal = getVisibleMentionOrdinal(editable, state, search);
-  const ordinalIndex = typeof ordinal === "number" ? indexes[ordinal] ?? null : null;
-  const nodeText = state.textNode.textContent ?? "";
-  const beforeText = nodeText.slice(0, state.atPos);
-  const afterText = nodeText.slice(state.endPos);
-  const contextScores = indexes.map((idx) => ({
-    idx,
-    score: commonSuffixLength(markdown.slice(0, idx), beforeText, 80)
-      + commonPrefixLength(markdown.slice(idx + search.length), afterText, 80),
-  }));
-  const bestScore = Math.max(...contextScores.map((candidate) => candidate.score));
-  const bestIndexes = contextScores
-    .filter((candidate) => candidate.score === bestScore)
-    .map((candidate) => candidate.idx);
-
-  if (ordinalIndex !== null && bestIndexes.includes(ordinalIndex)) return ordinalIndex;
-  if (bestScore > 0) return bestIndexes[0]!;
-  return ordinalIndex ?? indexes[indexes.length - 1]!;
-}
-
 export function applyMention(
   markdown: string,
   state: MentionState,
@@ -932,7 +731,6 @@ export function applyMention(
   editable: HTMLElement | null,
   agentMentionIntent?: "reference" | "wake",
 ): string {
-  const search = `${state.trigger}${state.query}`;
   const replacement = mentionMarkdown(option, agentMentionIntent);
   if (!replacement) return markdown;
   const index = findActiveMentionIndex(markdown, state, editable);
@@ -941,11 +739,7 @@ export function applyMention(
     if (!text) return markdown;
     return text.slice(0, state.atPos) + replacement + text.slice(state.endPos);
   }
-  const replacementEnd = index + search.length;
-  const replaceLength = replacement.endsWith(" ") && markdown[replacementEnd] === " "
-    ? search.length + 1
-    : search.length;
-  return markdown.slice(0, index) + replacement + markdown.slice(index + replaceLength);
+  return replaceMentionAt(markdown, index, state, replacement);
 }
 
 export function insertMentionIntoProseMirrorView(
@@ -1110,64 +904,6 @@ export function insertMissingRudderTokenBoundarySpaces(view: ProseMirrorView) {
   return true;
 }
 
-function detectMention(container: HTMLElement): MentionState | null {
-  const selection = window.getSelection();
-  if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) return null;
-
-  const range = selection.getRangeAt(0);
-  const textNode = range.startContainer;
-  if (textNode.nodeType !== Node.TEXT_NODE) return null;
-  if (!container.contains(textNode)) return null;
-
-  const text = textNode.textContent ?? "";
-  const offset = range.startOffset;
-  let atPos = -1;
-  let trigger: MentionState["trigger"] | null = null;
-
-  for (let index = offset - 1; index >= 0; index -= 1) {
-    const char = text[index];
-    if (char === "@" || char === "$") {
-      if (index === 0 || /\s/.test(text[index - 1] ?? "")) {
-        atPos = index;
-        trigger = char;
-      }
-      break;
-    }
-    if (/\s/.test(char ?? "")) break;
-  }
-
-  if (atPos === -1 || !trigger) return null;
-  const query = text.slice(atPos + 1, offset);
-  if (/[\n\r()[\]{}]/.test(query)) return null;
-
-  const caretRange = range.cloneRange();
-  const rect = caretRange.getBoundingClientRect();
-  return {
-    trigger,
-    query,
-    top: rect.bottom + 4,
-    left: rect.left,
-    viewportTop: rect.top,
-    viewportBottom: rect.bottom,
-    viewportLeft: rect.left,
-    textNode: textNode as Text,
-    atPos,
-    endPos: offset,
-  };
-}
-
-function isSameMentionRange(a: MentionState | null, b: MentionState | null) {
-  return Boolean(
-    a
-    && b
-    && a.trigger === b.trigger
-    && a.query === b.query
-    && a.textNode === b.textNode
-    && a.atPos === b.atPos
-    && a.endPos === b.endPos,
-  );
-}
-
 function hasFilePayload(evt: DragEvent<HTMLDivElement> | ClipboardEvent<HTMLDivElement>) {
   if ("dataTransfer" in evt) return Array.from(evt.dataTransfer?.types ?? []).includes("Files");
   return Array.from(evt.clipboardData?.types ?? []).includes("Files");
@@ -1212,10 +948,6 @@ export function isMilkdownEditableUnexpectedlyBlank(
     ].join(","),
   );
   return !meaningfulElement;
-}
-
-function statusLabel(status: string): string {
-  return status.replace(/_/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
 const MilkdownEditorInner = forwardRef<MarkdownEditorRef, MarkdownEditorProps>(function MilkdownEditorInner({
@@ -1289,14 +1021,11 @@ const MilkdownEditorInner = forwardRef<MarkdownEditorRef, MarkdownEditorProps>(f
   const onBlurRef = useRef(onBlur);
   const imageUploadHandlerRef = useRef(imageUploadHandler);
   const mentionsRef = useRef<MentionOption[]>(decorationMentions);
-  const [mentionState, setMentionState] = useState<MentionState | null>(null);
-  const mentionStateRef = useRef<MentionState | null>(null);
-  const [mentionIndex, setMentionIndex] = useState(0);
-  const mentionIndexRef = useRef(0);
+  const mentionSelection = useMentionState();
+  const { mentionState, mentionStateRef, setMentionState } = mentionSelection;
   const [isDragOver, setIsDragOver] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [imageContextMenu, setImageContextMenu] = useState<ImageContextMenuTarget | null>(null);
-  const { openImagePreview } = useImagePreview();
+  const images = useEditorImages();
   const mentionMenuRef = useScrollbarActivityRef();
   const translatedPlaceholder = useMemo(
     () => (placeholder ? translateLegacyString(locale, placeholder) : undefined),
@@ -1570,104 +1299,14 @@ const MilkdownEditorInner = forwardRef<MarkdownEditorRef, MarkdownEditorProps>(f
     return filterMentionOptions(mentions, mentionState.trigger, mentionState.query);
   }, [mentionState, mentions]);
 
-  const setActiveMentionIndex = useCallback((next: number | ((current: number) => number)) => {
-    setMentionIndex((current) => {
-      const resolved = typeof next === "function" ? next(current) : next;
-      mentionIndexRef.current = resolved;
-      return resolved;
+  const { checkMention, mentionMenuPosition, mentionIndex, mentionIndexRef, setActiveMentionIndex } =
+    useMentionControls("milkdown", containerRef, mentionSelection, filteredMentions.length, {
+      mentions,
+      mentionMenuAnchorRef,
+      mentionMenuPlacement,
+      mentionMenuSize,
+      onMentionQueryChange,
     });
-  }, []);
-
-  const mentionMenuPosition = useMemo(() => {
-    if (!mentionState) return null;
-    if (mentionMenuPlacement === "container") {
-      const anchor = mentionMenuAnchorRef?.current ?? containerRef.current;
-      const rect = anchor?.getBoundingClientRect();
-      if (rect) {
-        return getMentionPanelPositionForViewport(
-          {
-            viewportTop: rect.top,
-            viewportBottom: rect.bottom,
-            viewportLeft: rect.left,
-            viewportRight: rect.right,
-          },
-          window.innerWidth,
-          window.innerHeight,
-        );
-      }
-    }
-    return getMentionMenuPositionForViewport(
-      mentionState,
-      window.innerWidth,
-      window.innerHeight,
-      mentionMenuSize === "compact" ? { width: 320, maxHeight: 180 } : undefined,
-    );
-  }, [mentionMenuAnchorRef, mentionMenuPlacement, mentionMenuSize, mentionState]);
-
-  const groupedMentionOptions = useMemo(() => {
-    const labelForKind = (kind: MentionOption["kind"]) => {
-      if (kind === "skill") return "Skills";
-      if (kind === "project") return "Projects";
-      if (kind === "issue") return "Issues";
-      if (kind === "chat") return "Chats";
-      if (kind === "library_doc" || kind === "library_file" || kind === "library_directory") return "Library";
-      return "Agents";
-    };
-
-    const groups: Array<{ label: string; options: MentionOption[] }> = [];
-    for (const option of filteredMentions) {
-      const label = labelForKind(option.kind);
-      const existing = groups.find((group) => group.label === label);
-      if (existing) {
-        existing.options.push(option);
-      } else {
-        groups.push({ label, options: [option] });
-      }
-    }
-    return groups;
-  }, [filteredMentions]);
-
-  useEffect(() => {
-    onMentionQueryChange?.(mentionState?.trigger === "@" ? mentionState.query : null);
-  }, [mentionState?.query, mentionState?.trigger, onMentionQueryChange]);
-
-  useEffect(() => {
-    if (!mentionState || filteredMentions.length === 0) {
-      if (mentionIndexRef.current !== 0) {
-        mentionIndexRef.current = 0;
-        setMentionIndex(0);
-      }
-      return;
-    }
-    if (mentionIndexRef.current >= filteredMentions.length) {
-      setActiveMentionIndex(filteredMentions.length - 1);
-    }
-  }, [filteredMentions.length, mentionState, setActiveMentionIndex]);
-
-  const checkMention = useCallback(() => {
-    if (!mentions || mentions.length === 0) {
-      mentionStateRef.current = null;
-      setMentionState(null);
-      if (mentionIndexRef.current !== 0) {
-        mentionIndexRef.current = 0;
-        setMentionIndex(0);
-      }
-      return;
-    }
-    const editable = containerRef.current?.querySelector('[contenteditable="true"]');
-    const next = editable instanceof HTMLElement ? detectMention(editable) : null;
-    const previous = mentionStateRef.current;
-    mentionStateRef.current = next;
-    setMentionState(next);
-    if (next) {
-      if (!isSameMentionRange(previous, next)) {
-        setActiveMentionIndex(0);
-      }
-    } else if (mentionIndexRef.current !== 0) {
-      mentionIndexRef.current = 0;
-      setMentionIndex(0);
-    }
-  }, [mentions, setActiveMentionIndex]);
 
   const selectMention = useCallback((option: MentionOption) => {
     const state = mentionStateRef.current;
@@ -1955,29 +1594,8 @@ const MilkdownEditorInner = forwardRef<MarkdownEditorRef, MarkdownEditorProps>(f
         if (!navigationPath) return;
         navigate(navigationPath);
       }}
-      onDoubleClickCapture={(event) => {
-        const target = event.target;
-        if (!(target instanceof HTMLElement)) return;
-        const image = target.closest("img");
-        if (!(image instanceof HTMLImageElement) || !image.src) return;
-        event.preventDefault();
-        event.stopPropagation();
-        openImagePreview({
-          ...getImagePreviewElementDetails(image),
-          name: getImagePreviewName(image.alt, image.currentSrc || image.src),
-          testId: "markdown-editor-image-preview-dialog",
-          titleFallback: "Image preview",
-        });
-      }}
-      onContextMenuCapture={(event) => {
-        const target = event.target;
-        if (!(target instanceof HTMLElement)) return;
-        const image = target.closest("img");
-        if (!(image instanceof HTMLImageElement) || !image.src) return;
-        event.preventDefault();
-        event.stopPropagation();
-        setImageContextMenu(getImageContextMenuTarget(image, event.clientX, event.clientY));
-      }}
+      onDoubleClickCapture={images.onDoubleClickCapture}
+      onContextMenuCapture={images.onContextMenuCapture}
       onKeyUpCapture={checkMention}
       onMouseUpCapture={checkMention}
       onPasteCapture={(event) => {
@@ -2055,169 +1673,18 @@ const MilkdownEditorInner = forwardRef<MarkdownEditorRef, MarkdownEditorProps>(f
             )}
             style={mentionMenuPosition}
           >
-          {(() => {
-            let optionIndex = 0;
-            return groupedMentionOptions.map((group) => (
-              <div key={group.label} className="py-0.5">
-                {mentionMenuPlacement === "container" ? (
-                  <div className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
-                    {group.label}
-                  </div>
-                ) : null}
-                {group.options.map((option) => {
-                  const index = optionIndex;
-                  optionIndex += 1;
-                  const issueStatusLabel = option.issueStatus ? statusLabel(option.issueStatus) : "Issue";
-                  const isContainerMenu = mentionMenuPlacement === "container";
-                  const skillDescription = option.skillDescription
-                    ?? option.skillLocationLabel
-                    ?? option.skillDisplayName
-                    ?? option.name;
-                  return (
-                    <button
-                      key={option.id}
-                      type="button"
-                      role={isContainerMenu ? "menuitem" : "option"}
-                      aria-selected={isContainerMenu ? undefined : index === mentionIndex}
-                      data-testid={`markdown-mention-option-${option.id}`}
-                      data-mention-option-index={index}
-                      data-chat-composer-menu-item={isContainerMenu ? true : undefined}
-                      className={cn(
-                        isContainerMenu
-                          ? "chat-composer-menu-row"
-                          : "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm",
-                        index === mentionIndex
-                          ? isContainerMenu
-                            ? "bg-[color:var(--surface-active)] text-foreground"
-                            : "bg-accent text-accent-foreground"
-                          : "hover:bg-accent/60",
-                      )}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        selectMention(option);
-                      }}
-                      onMouseEnter={() => setActiveMentionIndex(index)}
-                    >
-                      {option.kind === "skill" && isContainerMenu ? (
-                        <>
-                          <Boxes className="h-4 w-4 shrink-0 text-[#2f80ed]" />
-                          <span className="flex min-w-0 flex-1 items-center gap-2">
-                            <span className="min-w-0 shrink truncate font-medium text-foreground">
-                              {option.skillDisplayName ?? option.name}
-                            </span>
-                            {option.skillCategoryLabel ? (
-                              <span className="inline-flex shrink-0 items-center rounded-[var(--radius-sm)] border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground">
-                                {option.skillCategoryLabel}
-                              </span>
-                            ) : null}
-                            <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                              {skillDescription}
-                            </span>
-                          </span>
-                        </>
-                      ) : option.kind === "skill" ? (
-                        <Boxes className="h-4 w-4 shrink-0 text-[#2f80ed]" />
-                      ) : option.kind === "project" && option.projectId ? (
-                        <ProjectIcon color={option.projectColor} icon={option.projectIcon} size="xs" />
-                      ) : option.kind === "issue" && option.issueId ? (
-                        <span
-                          className="inline-flex shrink-0"
-                          aria-label={`Status: ${issueStatusLabel}`}
-                          title={issueStatusLabel}
-                        >
-                          <StatusIcon status={option.issueStatus ?? "default"} />
-                        </span>
-                      ) : option.kind === "automation" ? (
-                        <Repeat className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      ) : option.kind === "chat" ? (
-                        <MessageSquare className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      ) : option.kind === "library_file" ? (
-                        <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      ) : option.kind === "library_directory" ? (
-                        <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      ) : option.kind === "library_doc" ? (
-                        <Boxes className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      ) : (
-                        <AgentIcon
-                          icon={option.agentIcon}
-                          role={option.agentRole}
-                          className="h-4 w-4 shrink-0 text-muted-foreground"
-                        />
-                      )}
-                      {!(option.kind === "skill" && isContainerMenu) ? (
-                        option.kind === "automation" ? (
-                          <div className="min-w-0 flex-1 truncate font-medium text-foreground">
-                            {option.automationTitle ?? option.name}
-                          </div>
-                        ) : option.kind === "chat" ? (
-                          <div className="min-w-0 flex-1 truncate font-medium text-foreground">
-                            {option.name}
-                          </div>
-                        ) : option.kind === "issue" && option.issueId ? (
-                          <div className="min-w-0 flex-1 truncate font-medium text-foreground">
-                            {option.name}
-                          </div>
-                        ) : (
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate font-medium text-foreground">{option.name}</div>
-                            {option.kind === "skill" ? (
-                              <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                                {option.skillCategoryLabel ? (
-                                  <span className="inline-flex shrink-0 items-center rounded-[var(--radius-sm)] border border-border/70 bg-muted/50 px-1.5 py-0.5 leading-none">
-                                    {option.skillCategoryLabel}
-                                  </span>
-                                ) : null}
-                                <span className="min-w-0 truncate">
-                                  {option.skillDescription ?? option.skillLocationLabel ?? option.skillDisplayName}
-                                </span>
-                              </div>
-                            ) : null}
-                            {option.kind === "library_doc" || option.kind === "library_file" || option.kind === "library_directory" ? (
-                              <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                                {option.libraryDirectoryPath ?? option.libraryFilePath ?? option.libraryDocumentPath ?? "Doc"}
-                              </div>
-                            ) : null}
-                          </div>
-                        )
-                      ) : null}
-                      {option.kind === "chat" && option.chatConversationId ? (
-                        <span className="ml-auto text-[11px] text-muted-foreground">Chat</span>
-                      ) : null}
-                      {((option.kind === "library_doc" && option.libraryDocumentId)
-                        || (option.kind === "library_file" && option.libraryFilePath)
-                        || (option.kind === "library_directory" && option.libraryDirectoryPath)) ? (
-                        <span className="ml-auto text-[11px] text-muted-foreground">
-                          {option.kind === "library_directory" ? "Folder" : "Doc"}
-                        </span>
-                      ) : null}
-                      {option.kind === "skill" && !isContainerMenu ? (
-                        <span className="ml-auto text-[11px] text-muted-foreground">Skill</span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ));
-          })()}
+            <MarkdownMentionOptions
+              engine="milkdown"
+              activeIndex={mentionIndex}
+              onActiveIndexChange={setActiveMentionIndex}
+              onSelect={selectMention}
+              options={filteredMentions}
+              placement={mentionMenuPlacement}
+            />
           </div>
         </BrowserPortal>
       ) : null}
-      {imageContextMenu ? (
-        <ImageContextMenu
-          name={imageContextMenu.name}
-          onClose={() => setImageContextMenu(null)}
-          onOpen={() => openImagePreview({
-            alt: imageContextMenu.alt,
-            name: imageContextMenu.name,
-            naturalSize: imageContextMenu.naturalSize,
-            src: imageContextMenu.src,
-            testId: "markdown-editor-image-preview-dialog",
-            titleFallback: "Image preview",
-          })}
-          position={imageContextMenu.position}
-          src={imageContextMenu.src}
-        />
-      ) : null}
+      {images.menu}
     </div>
   );
 });

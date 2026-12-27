@@ -141,163 +141,57 @@ export type MainWorkbenchState = {
   organizations: Record<string, MainWorkbenchOrganizationState>;
 };
 
-export type MainWorkbenchAction =
-  | {
-      type: "saved-tab/open";
-      organizationId: string;
-      savedViewId: string;
-      tab: MainWorkbenchTabDraft;
-    }
-  | {
-      type: "session-tab/create";
-      organizationId: string;
-      tab: MainWorkbenchTabDraft;
-    }
-  | {
-      type: "tab/focus";
-      organizationId: string;
-      viewInstanceId: string;
-    }
-  | {
-      type: "tab/reorder";
-      organizationId: string;
-      viewInstanceId: string;
-      toIndex: number;
-    }
-  | {
-      type: "tab/bind-saved-view";
-      organizationId: string;
-      viewInstanceId: string;
-      savedViewId: string;
-    }
-  | {
-      type: "tab/unbind-saved-view";
-      organizationId: string;
-      viewInstanceId: string;
-      savedViewId: string;
-    }
-  | {
-      type: "tab/close";
-      organizationId: string;
-      viewInstanceId: string;
-    }
-  | {
-      type: "tab/update-target";
-      organizationId: string;
-      runtimeId: string;
-      viewInstanceId: string;
-      target: MainWorkbenchTarget;
-    }
-  | {
-      type: "runtime/admit";
-      organizationId: string;
-      runtime: MainWorkbenchRuntimeDraft;
-    }
-  | {
-      type: "runtime/set-host";
-      organizationId: string;
-      runtimeId: string;
-      host: MainWorkbenchRuntimeHost;
-    }
-  | {
-      type: "runtime/update-target";
-      organizationId: string;
-      runtimeId: string;
-      viewInstanceId: string;
-      target: MainWorkbenchTarget;
-    }
-  | {
-      type: "promotion/start";
-      organizationId: string;
-      promotionId: string;
-      source: MainWorkbenchPromotionSourceSnapshot;
-      clientMutationId: string;
-    }
-  | {
-      type: "promotion/server-commit";
-      organizationId: string;
-      promotionId: string;
-      savedViewId: string;
-      expectedSourceRevision: number;
-    }
-  | {
-      type: "promotion/claim";
-      organizationId: string;
-      promotionId: string;
-      savedViewId: string;
-      expectedSourceRevision: number;
-    }
-  | {
-      type: "promotion/detach-succeed";
-      organizationId: string;
-      promotionId: string;
-      savedViewId: string;
-      expectedSourceRevision: number;
-    }
-  | {
-      type: "promotion/detach-fail";
-      organizationId: string;
-      promotionId: string;
-      savedViewId: string;
-      expectedSourceRevision: number;
-      error: string;
-    }
-  | {
-      type: "promotion/server-fail";
-      organizationId: string;
-      promotionId: string;
-      expectedSourceRevision: number;
-      error: string;
-    }
-  | {
-      type: "promotion/timeout";
-      organizationId: string;
-      promotionId: string;
-      expectedSourceRevision: number;
-      error: string;
-    }
-  | {
-      type: "promotion/retry";
-      organizationId: string;
-      promotionId: string;
-      expectedSourceRevision: number;
-      nextSourceRevision: number;
-    }
-  | {
-      type: "promotion/reconcile";
-      organizationId: string;
-      promotionId: string;
-      expectedSourceRevision: number;
-      nextSourceRevision: number;
-    }
-  | {
-      type: "promotion/claim-fail";
-      organizationId: string;
-      promotionId: string;
-      savedViewId: string;
-      expectedSourceRevision: number;
-      error: string;
-    }
-  | {
-      type: "promotion/claim-retry";
-      organizationId: string;
-      promotionId: string;
-      expectedSourceRevision: number;
-      nextSourceRevision: number;
-    }
-  | {
-      type: "promotion/discard";
-      organizationId: string;
-      promotionId: string;
-      expectedSourceRevision: number;
-    }
-  | {
-      type: "promotion/cancel-saved-view";
-      organizationId: string;
-      promotionId: string;
-      savedViewId: string;
-      expectedSourceRevision: number;
-    };
+type TabIdentity = { viewInstanceId: string };
+type TabBinding = TabIdentity & { savedViewId: string };
+type TabTarget = TabIdentity & {
+  runtimeId: string;
+  target: MainWorkbenchTarget;
+};
+
+type PromotionRevision = {
+  promotionId: string;
+  expectedSourceRevision: number;
+};
+
+type SavedViewRevision = PromotionRevision & { savedViewId: string };
+type RetryRevision = PromotionRevision & { nextSourceRevision: number };
+
+type ActionPayloads = {
+  "saved-tab/open": { savedViewId: string; tab: MainWorkbenchTabDraft };
+  "session-tab/create": { tab: MainWorkbenchTabDraft };
+  "tab/focus": TabIdentity;
+  "tab/reorder": TabIdentity & { toIndex: number };
+  "tab/bind-saved-view": TabBinding;
+  "tab/unbind-saved-view": TabBinding;
+  "tab/close": TabIdentity;
+  "tab/update-target": TabTarget;
+  "runtime/admit": { runtime: MainWorkbenchRuntimeDraft };
+  "runtime/set-host": { runtimeId: string; host: MainWorkbenchRuntimeHost };
+  "runtime/update-target": TabTarget;
+  "promotion/start": {
+    promotionId: string;
+    source: MainWorkbenchPromotionSourceSnapshot;
+    clientMutationId: string;
+  };
+  "promotion/server-commit": SavedViewRevision;
+  "promotion/claim": SavedViewRevision;
+  "promotion/detach-succeed": SavedViewRevision;
+  "promotion/detach-fail": SavedViewRevision & { error: string };
+  "promotion/server-fail": PromotionRevision & { error: string };
+  "promotion/timeout": PromotionRevision & { error: string };
+  "promotion/retry": RetryRevision;
+  "promotion/reconcile": RetryRevision;
+  "promotion/claim-fail": SavedViewRevision & { error: string };
+  "promotion/claim-retry": RetryRevision;
+  "promotion/discard": PromotionRevision;
+  "promotion/cancel-saved-view": SavedViewRevision;
+};
+
+type ActionOf<T extends keyof ActionPayloads> = {
+  [K in T]: { type: K; organizationId: string } & ActionPayloads[K];
+}[T];
+
+export type MainWorkbenchAction = ActionOf<keyof ActionPayloads>;
 
 function emptyOrganizationState(): MainWorkbenchOrganizationState {
   return {
@@ -325,10 +219,7 @@ export function mainWorkbenchLiveBrowserCount(
   organizationId: string,
 ): number {
   const organization = state.organizations[organizationId];
-  if (!organization) return 0;
-  return Object.values(organization.runtimesById).filter(
-    (runtime) => runtime.targetKind === "browser" && isLiveRuntimeHost(runtime.host),
-  ).length;
+  return organization ? organizationLiveBrowserCount(organization) : 0;
 }
 
 function organizationLiveBrowserCount(
@@ -351,12 +242,6 @@ function hostsEqual(
     return left.organizationId === right.organizationId;
   }
   return true;
-}
-
-function cloneRuntimeHost(
-  host: MainWorkbenchRuntimeHost,
-): MainWorkbenchRuntimeHost {
-  return { ...host };
 }
 
 function runtimeCanUseHost(
@@ -421,10 +306,22 @@ function withRuntime(
         ...runtime,
         organizationId,
         target: existing?.target ?? cloneTarget(runtime.target),
-        host: cloneRuntimeHost(runtime.host),
+        host: { ...runtime.host },
       },
     },
   };
+}
+
+function setRuntimeHost(
+  organization: MainWorkbenchOrganizationState,
+  organizationId: string,
+  runtimeId: string,
+  host: MainWorkbenchRuntimeHost,
+): MainWorkbenchOrganizationState {
+  const runtime = organization.runtimesById[runtimeId];
+  if (!runtime) return organization;
+  const { id, viewInstanceId, targetKind, target } = runtime;
+  return withRuntime(organization, organizationId, { id, viewInstanceId, targetKind, target, host });
 }
 
 function cloneTarget(target: MainWorkbenchTarget): MainWorkbenchTarget {
@@ -473,6 +370,15 @@ function tabBoundToSavedView(
   ) ?? null;
 }
 
+function focusTab(
+  organization: MainWorkbenchOrganizationState,
+  viewInstanceId: string,
+): MainWorkbenchOrganizationState {
+  return organization.activeViewInstanceId === viewInstanceId
+    ? organization
+    : { ...organization, activeViewInstanceId: viewInstanceId };
+}
+
 function openTab(
   organization: MainWorkbenchOrganizationState,
   organizationId: string,
@@ -485,14 +391,8 @@ function openTab(
 
   const boundTab = savedViewId ? tabBoundToSavedView(organization, savedViewId) : null;
   if (boundTab && boundTab.viewInstanceId !== tab.viewInstanceId) {
-    if (organization.activeViewInstanceId === boundTab.viewInstanceId) {
-      return { organization, outcome: "focused_existing_binding" };
-    }
     return {
-      organization: {
-        ...organization,
-        activeViewInstanceId: boundTab.viewInstanceId,
-      },
+      organization: focusTab(organization, boundTab.viewInstanceId),
       outcome: "focused_existing_binding",
     };
   }
@@ -561,12 +461,14 @@ function openTab(
   };
 }
 
+type OrganizationTransition = (
+  organization: MainWorkbenchOrganizationState,
+) => MainWorkbenchOrganizationState;
+
 function updateOrganization(
   state: MainWorkbenchState,
   organizationId: string,
-  update: (
-    organization: MainWorkbenchOrganizationState,
-  ) => MainWorkbenchOrganizationState,
+  update: OrganizationTransition,
 ): MainWorkbenchState {
   if (!organizationId) return state;
   const organization = state.organizations[organizationId] ?? emptyOrganizationState();
@@ -581,19 +483,17 @@ function updateOrganization(
   };
 }
 
-function bindSavedView(
+function updateBinding(
   organization: MainWorkbenchOrganizationState,
-  viewInstanceId: string,
-  savedViewId: string,
+  { type, viewInstanceId, savedViewId }: ActionOf<"tab/bind-saved-view" | "tab/unbind-saved-view">,
 ): MainWorkbenchOrganizationState {
   const tab = organization.tabsByViewInstanceId[viewInstanceId];
-  if (
-    !tab
-    || !savedViewId
-    || tab.savedViewId === savedViewId
-    || tab.savedViewId !== null
-    || tabBoundToSavedView(organization, savedViewId)
-  ) {
+  if (!tab) return organization;
+  if (type === "tab/bind-saved-view") {
+    if (!savedViewId || tab.savedViewId !== null || tabBoundToSavedView(organization, savedViewId)) {
+      return organization;
+    }
+  } else if (tab.savedViewId !== savedViewId) {
     return organization;
   }
   return {
@@ -602,26 +502,7 @@ function bindSavedView(
       ...organization.tabsByViewInstanceId,
       [viewInstanceId]: {
         ...tab,
-        savedViewId,
-      },
-    },
-  };
-}
-
-function unbindSavedView(
-  organization: MainWorkbenchOrganizationState,
-  viewInstanceId: string,
-  savedViewId: string,
-): MainWorkbenchOrganizationState {
-  const tab = organization.tabsByViewInstanceId[viewInstanceId];
-  if (!tab || tab.savedViewId !== savedViewId) return organization;
-  return {
-    ...organization,
-    tabsByViewInstanceId: {
-      ...organization.tabsByViewInstanceId,
-      [viewInstanceId]: {
-        ...tab,
-        savedViewId: null,
+        savedViewId: type === "tab/bind-saved-view" ? savedViewId : null,
       },
     },
   };
@@ -698,12 +579,20 @@ function promotionIsInFlight(
     || promotion.status === "detaching";
 }
 
+function withPromotion(
+  organization: MainWorkbenchOrganizationState,
+  promotionId: string,
+  promotion: MainWorkbenchPromotion,
+): MainWorkbenchOrganizationState {
+  return {
+    ...organization,
+    promotionsById: { ...organization.promotionsById, [promotionId]: promotion },
+  };
+}
+
 function startPromotion(
   organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotionId: string,
-  source: MainWorkbenchPromotionSourceSnapshot,
-  clientMutationId: string,
+  { organizationId, promotionId, source, clientMutationId }: ActionOf<"promotion/start">,
 ): MainWorkbenchOrganizationState {
   if (
     !promotionId
@@ -732,26 +621,16 @@ function startPromotion(
     return organization;
   }
 
-  const withTransferringRuntime = withRuntime(organization, organizationId, {
-    id: runtime.id,
-    viewInstanceId: runtime.viewInstanceId,
-    targetKind: runtime.targetKind,
-    target: runtime.target,
-    host: { kind: "transferring" },
+  const transferring = setRuntimeHost(organization, organizationId, source.runtimeId, {
+    kind: "transferring",
   });
-  return {
-    ...withTransferringRuntime,
-    promotionsById: {
-      ...withTransferringRuntime.promotionsById,
-      [promotionId]: {
-        id: promotionId,
-        organizationId,
-        clientMutationId,
-        status: "pending",
-        source: clonePromotionSource(source),
-      },
-    },
-  };
+  return withPromotion(transferring, promotionId, {
+    id: promotionId,
+    organizationId,
+    clientMutationId,
+    status: "pending",
+    source: clonePromotionSource(source),
+  });
 }
 
 function restorePromotionSourceHost(
@@ -759,21 +638,15 @@ function restorePromotionSourceHost(
   organizationId: string,
   source: MainWorkbenchPromotionSourceSnapshot,
 ): MainWorkbenchOrganizationState {
-  const runtime = organization.runtimesById[source.runtimeId];
-  if (!runtime) return organization;
-  return withRuntime(organization, organizationId, {
-    id: runtime.id,
-    viewInstanceId: runtime.viewInstanceId,
-    targetKind: runtime.targetKind,
-    target: runtime.target,
-    host: { kind: "side", contextKey: source.originContextKey },
+  return setRuntimeHost(organization, organizationId, source.runtimeId, {
+    kind: "side",
+    contextKey: source.originContextKey,
   });
 }
 
-function terminalPromotion(
+function transferringPromotion(
   organization: MainWorkbenchOrganizationState,
-  promotionId: string,
-  expectedSourceRevision: number,
+  { promotionId, expectedSourceRevision }: PromotionRevision,
 ): MainWorkbenchPendingPromotion
   | MainWorkbenchReconcilingPromotion
   | MainWorkbenchClaimingPromotion
@@ -802,301 +675,100 @@ function terminalPromotion(
   return promotion;
 }
 
+type RetryAction = ActionOf<"promotion/retry" | "promotion/reconcile" | "promotion/claim-retry">;
+
+// An uncertain commit supports both a fresh persistence attempt and reconciliation.
+// Only a failed claim may reuse an already committed Saved View without persisting.
+function retryStep(promotion: MainWorkbenchPromotion, type: RetryAction["type"]) {
+  switch (type) {
+    case "promotion/retry":
+      return promotion.status === "server_failed" || promotion.status === "commit_unknown"
+        ? { status: "pending" } as const
+        : null;
+    case "promotion/reconcile":
+      return promotion.status === "commit_unknown" ? { status: "reconciling" } as const : null;
+    case "promotion/claim-retry":
+      return promotion.status === "claim_failed"
+        ? { status: "claiming", savedViewId: promotion.savedViewId } as const
+        : null;
+  }
+}
+
 function retryPromotion(
   organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotionId: string,
-  expectedSourceRevision: number,
-  nextSourceRevision: number,
+  { type, organizationId, promotionId, expectedSourceRevision, nextSourceRevision }: RetryAction,
 ): MainWorkbenchOrganizationState {
   const promotion = organization.promotionsById[promotionId];
+  if (!promotion) return organization;
+  const step = retryStep(promotion, type);
   if (
-    !promotion
-    || (promotion.status !== "server_failed" && promotion.status !== "commit_unknown")
+    !step
     || promotion.source.sourceRevision !== expectedSourceRevision
     || !validSourceRevision(nextSourceRevision)
     || nextSourceRevision <= expectedSourceRevision
   ) {
     return organization;
   }
-  const runtime = organization.runtimesById[promotion.source.runtimeId];
-  if (
-    !runtime
-    || runtime.host.kind !== "side"
-    || runtime.host.contextKey !== promotion.source.originContextKey
-  ) {
+  const { runtimeId, originContextKey } = promotion.source;
+  const runtime = organization.runtimesById[runtimeId];
+  if (!runtime || runtime.host.kind !== "side" || runtime.host.contextKey !== originContextKey) {
     return organization;
   }
-  const transferring = withRuntime(organization, organizationId, {
-    id: runtime.id,
-    viewInstanceId: runtime.viewInstanceId,
-    targetKind: runtime.targetKind,
-    target: runtime.target,
-    host: { kind: "transferring" },
+  const transferring = setRuntimeHost(organization, organizationId, runtimeId, { kind: "transferring" });
+  return withPromotion(transferring, promotionId, {
+    id: promotion.id,
+    organizationId,
+    clientMutationId: promotion.clientMutationId,
+    ...step,
+    source: { ...promotion.source, sourceRevision: nextSourceRevision },
   });
-  return {
-    ...transferring,
-    promotionsById: {
-      ...transferring.promotionsById,
-      [promotionId]: {
-        id: promotion.id,
-        organizationId,
-        clientMutationId: promotion.clientMutationId,
-        status: "pending",
-        source: {
-          ...promotion.source,
-          sourceRevision: nextSourceRevision,
-        },
-      },
-    },
-  };
 }
 
-function reconcilePromotion(
-  organization: MainWorkbenchOrganizationState,
+function promotionBase(
   organizationId: string,
-  promotionId: string,
-  expectedSourceRevision: number,
-  nextSourceRevision: number,
-): MainWorkbenchOrganizationState {
-  const promotion = organization.promotionsById[promotionId];
-  if (
-    !promotion
-    || promotion.status !== "commit_unknown"
-    || promotion.source.sourceRevision !== expectedSourceRevision
-    || !validSourceRevision(nextSourceRevision)
-    || nextSourceRevision <= expectedSourceRevision
-  ) {
-    return organization;
-  }
-  const runtime = organization.runtimesById[promotion.source.runtimeId];
-  if (
-    !runtime
-    || runtime.host.kind !== "side"
-    || runtime.host.contextKey !== promotion.source.originContextKey
-  ) {
-    return organization;
-  }
-  const transferring = withRuntime(organization, organizationId, {
-    id: runtime.id,
-    viewInstanceId: runtime.viewInstanceId,
-    targetKind: runtime.targetKind,
-    target: runtime.target,
-    host: { kind: "transferring" },
-  });
-  return {
-    ...transferring,
-    promotionsById: {
-      ...transferring.promotionsById,
-      [promotionId]: {
-        id: promotion.id,
-        organizationId,
-        clientMutationId: promotion.clientMutationId,
-        status: "reconciling",
-        source: {
-          ...promotion.source,
-          sourceRevision: nextSourceRevision,
-        },
-      },
-    },
-  };
+  { id, clientMutationId, source }: MainWorkbenchPromotion,
+): MainWorkbenchPromotionBase {
+  return { id, organizationId, clientMutationId, source };
 }
 
-function retryPromotionClaim(
+function finishPersistence(
   organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotionId: string,
-  expectedSourceRevision: number,
-  nextSourceRevision: number,
+  action: ActionOf<"promotion/server-commit" | "promotion/server-fail" | "promotion/timeout">,
 ): MainWorkbenchOrganizationState {
-  const promotion = organization.promotionsById[promotionId];
-  if (
-    !promotion
-    || promotion.status !== "claim_failed"
-    || promotion.source.sourceRevision !== expectedSourceRevision
-    || !validSourceRevision(nextSourceRevision)
-    || nextSourceRevision <= expectedSourceRevision
-  ) {
-    return organization;
-  }
-  const runtime = organization.runtimesById[promotion.source.runtimeId];
-  if (
-    !runtime
-    || runtime.host.kind !== "side"
-    || runtime.host.contextKey !== promotion.source.originContextKey
-  ) {
-    return organization;
-  }
-  const transferring = withRuntime(organization, organizationId, {
-    id: runtime.id,
-    viewInstanceId: runtime.viewInstanceId,
-    targetKind: runtime.targetKind,
-    target: runtime.target,
-    host: { kind: "transferring" },
-  });
-  return {
-    ...transferring,
-    promotionsById: {
-      ...transferring.promotionsById,
-      [promotionId]: {
-        id: promotion.id,
-        organizationId,
-        clientMutationId: promotion.clientMutationId,
-        status: "claiming",
-        savedViewId: promotion.savedViewId,
-        source: {
-          ...promotion.source,
-          sourceRevision: nextSourceRevision,
-        },
-      },
-    },
-  };
-}
-
-function serverCommitPromotion(
-  organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotionId: string,
-  savedViewId: string,
-  expectedSourceRevision: number,
-): MainWorkbenchOrganizationState {
-  const promotion = terminalPromotion(
-    organization,
-    promotionId,
-    expectedSourceRevision,
-  );
-  if (
-    !promotion
-    || promotion.status === "claiming"
-    || !savedViewId
-  ) {
-    return organization;
-  }
-  return {
-    ...organization,
-    promotionsById: {
-      ...organization.promotionsById,
-      [promotionId]: {
-        id: promotion.id,
-        organizationId,
-        clientMutationId: promotion.clientMutationId,
-        source: promotion.source,
-        status: "claiming",
-        savedViewId,
-      },
-    },
-  };
-}
-
-function serverFailPromotion(
-  organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotionId: string,
-  expectedSourceRevision: number,
-  error: string,
-): MainWorkbenchOrganizationState {
-  const promotion = terminalPromotion(
-    organization,
-    promotionId,
-    expectedSourceRevision,
-  );
+  const promotion = transferringPromotion(organization, action);
   if (!promotion || promotion.status === "claiming") return organization;
-  const restored = restorePromotionSourceHost(
-    organization,
-    organizationId,
-    promotion.source,
-  );
-  return {
-    ...restored,
-    promotionsById: {
-      ...restored.promotionsById,
-      [promotionId]: {
-        id: promotion.id,
-        organizationId,
-        clientMutationId: promotion.clientMutationId,
-        source: promotion.source,
-        status: "server_failed",
-        error,
-      },
-    },
-  };
-}
-
-function timeoutPromotion(
-  organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotionId: string,
-  expectedSourceRevision: number,
-  error: string,
-): MainWorkbenchOrganizationState {
-  const promotion = terminalPromotion(
-    organization,
-    promotionId,
-    expectedSourceRevision,
-  );
-  if (!promotion || promotion.status === "claiming") return organization;
-  const restored = restorePromotionSourceHost(
-    organization,
-    organizationId,
-    promotion.source,
-  );
-  return {
-    ...restored,
-    promotionsById: {
-      ...restored.promotionsById,
-      [promotionId]: {
-        id: promotion.id,
-        organizationId,
-        clientMutationId: promotion.clientMutationId,
-        source: promotion.source,
-        status: "commit_unknown",
-        error,
-      },
-    },
-  };
-}
-
-function claimFailPromotion(
-  organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotionId: string,
-  savedViewId: string,
-  expectedSourceRevision: number,
-  error: string,
-): MainWorkbenchOrganizationState {
-  const promotion = terminalPromotion(
-    organization,
-    promotionId,
-    expectedSourceRevision,
-  );
-  if (
-    !promotion
-    || promotion.status !== "claiming"
-    || !savedViewId
-    || promotion.savedViewId !== savedViewId
-  ) {
-    return organization;
+  const { organizationId, promotionId } = action;
+  const base = promotionBase(organizationId, promotion);
+  if (action.type === "promotion/server-commit") {
+    if (!action.savedViewId) return organization;
+    return withPromotion(organization, promotionId, {
+      ...base,
+      status: "claiming",
+      savedViewId: action.savedViewId,
+    });
   }
-  const restored = restorePromotionSourceHost(
-    organization,
-    organizationId,
-    promotion.source,
-  );
-  return {
-    ...restored,
-    promotionsById: {
-      ...restored.promotionsById,
-      [promotionId]: {
-        id: promotion.id,
-        organizationId,
-        clientMutationId: promotion.clientMutationId,
-        source: promotion.source,
-        status: "claim_failed",
-        savedViewId,
-        error,
-      },
-    },
-  };
+  const restored = restorePromotionSourceHost(organization, organizationId, promotion.source);
+  return withPromotion(restored, promotionId, {
+    ...base,
+    status: action.type === "promotion/server-fail" ? "server_failed" : "commit_unknown",
+    error: action.error,
+  });
+}
+
+function failClaim(
+  organization: MainWorkbenchOrganizationState,
+  organizationId: string,
+  promotionId: string,
+  promotion: MainWorkbenchClaimingPromotion | MainWorkbenchDetachingPromotion,
+  error: string,
+): MainWorkbenchOrganizationState {
+  const restored = restorePromotionSourceHost(organization, organizationId, promotion.source);
+  return withPromotion(restored, promotionId, {
+    ...promotionBase(organizationId, promotion),
+    status: "claim_failed",
+    savedViewId: promotion.savedViewId,
+    error,
+  });
 }
 
 function clearPromotion(
@@ -1112,8 +784,7 @@ function clearPromotion(
 
 function discardPromotion(
   organization: MainWorkbenchOrganizationState,
-  promotionId: string,
-  expectedSourceRevision: number,
+  { promotionId, expectedSourceRevision }: PromotionRevision,
 ): MainWorkbenchOrganizationState {
   const promotion = organization.promotionsById[promotionId];
   if (
@@ -1132,11 +803,9 @@ function discardPromotion(
 
 function cancelSavedViewPromotion(
   organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotionId: string,
-  savedViewId: string,
-  expectedSourceRevision: number,
+  action: ActionOf<"promotion/cancel-saved-view">,
 ): MainWorkbenchOrganizationState {
+  const { organizationId, promotionId, savedViewId, expectedSourceRevision } = action;
   const promotion = organization.promotionsById[promotionId];
   if (
     !promotion
@@ -1152,54 +821,14 @@ function cancelSavedViewPromotion(
     return organization;
   }
 
-  if (promotion.status === "detaching") {
-    const restored = detachFailPromotion(
-      organization,
-      organizationId,
-      promotionId,
-      savedViewId,
-      expectedSourceRevision,
-      "saved_view_removed",
-    );
-    return clearPromotion(restored, promotionId);
-  }
-  return clearPromotion(
-    restorePromotionSourceHost(
-      organization,
-      organizationId,
-      promotion.source,
-    ),
-    promotionId,
-  );
-}
-
-function promotionClaimConflict(
-  organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotion: MainWorkbenchClaimingPromotion,
-  savedViewId: string,
-  error: string,
-): MainWorkbenchOrganizationState {
-  const restored = restorePromotionSourceHost(
-    organization,
-    organizationId,
-    promotion.source,
-  );
-  return {
-    ...restored,
-    promotionsById: {
-      ...restored.promotionsById,
-      [promotion.id]: {
-        id: promotion.id,
-        organizationId,
-        clientMutationId: promotion.clientMutationId,
-        source: promotion.source,
-        status: "claim_failed",
-        savedViewId,
-        error,
-      },
-    },
-  };
+  const restored = promotion.status === "detaching"
+    ? finishDetach(organization, {
+        ...action,
+        type: "promotion/detach-fail",
+        error: "saved_view_removed",
+      })
+    : restorePromotionSourceHost(organization, organizationId, promotion.source);
+  return clearPromotion(restored, promotionId);
 }
 
 function cloneTab(tab: MainWorkbenchTab): MainWorkbenchTab {
@@ -1209,38 +838,12 @@ function cloneTab(tab: MainWorkbenchTab): MainWorkbenchTab {
   };
 }
 
-function withDetachingPromotion(
-  organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotion: MainWorkbenchClaimingPromotion,
-  rollback: MainWorkbenchDetachingPromotion["rollback"],
-): MainWorkbenchOrganizationState {
-  return {
-    ...organization,
-    promotionsById: {
-      ...organization.promotionsById,
-      [promotion.id]: {
-        ...promotion,
-        organizationId,
-        status: "detaching",
-        rollback,
-      },
-    },
-  };
-}
-
 function claimPromotion(
   organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotionId: string,
-  savedViewId: string,
-  expectedSourceRevision: number,
+  action: ActionOf<"promotion/claim" | "promotion/claim-fail">,
 ): MainWorkbenchOrganizationState {
-  const promotion = terminalPromotion(
-    organization,
-    promotionId,
-    expectedSourceRevision,
-  );
+  const { organizationId, promotionId, savedViewId } = action;
+  const promotion = transferringPromotion(organization, action);
   if (
     !promotion
     || promotion.status !== "claiming"
@@ -1249,157 +852,93 @@ function claimPromotion(
   ) {
     return organization;
   }
+  if (action.type === "promotion/claim-fail") {
+    return failClaim(organization, organizationId, promotionId, promotion, action.error);
+  }
 
-  const rollback: MainWorkbenchDetachingPromotion["rollback"] = {
+  const { source } = promotion;
+  const exactTab = organization.tabsByViewInstanceId[source.viewInstanceId];
+  const rollback = {
     activeViewInstanceId: organization.activeViewInstanceId,
-    tab: organization.tabsByViewInstanceId[promotion.source.viewInstanceId]
-      ? cloneTab(organization.tabsByViewInstanceId[promotion.source.viewInstanceId]!)
-      : null,
+    tab: exactTab ? cloneTab(exactTab) : null,
   };
-  const exactTab = organization.tabsByViewInstanceId[promotion.source.viewInstanceId];
+  const conflict = (state: MainWorkbenchOrganizationState, error: string) =>
+    failClaim(state, organizationId, promotion.id, promotion, error);
   const savedBinding = tabBoundToSavedView(organization, savedViewId);
-  if (savedBinding && savedBinding.viewInstanceId !== promotion.source.viewInstanceId) {
-    const focused = organization.activeViewInstanceId === savedBinding.viewInstanceId
-      ? organization
-      : {
-          ...organization,
-          activeViewInstanceId: savedBinding.viewInstanceId,
-        };
-    return promotionClaimConflict(
-      focused,
-      organizationId,
-      promotion,
-      savedViewId,
-      "saved_view_already_bound",
-    );
+  if (savedBinding && savedBinding.viewInstanceId !== source.viewInstanceId) {
+    return conflict(focusTab(organization, savedBinding.viewInstanceId), "saved_view_already_bound");
   }
-  if (
-    exactTab?.savedViewId
-    && exactTab.savedViewId !== savedViewId
-  ) {
-    const focused = organization.activeViewInstanceId === exactTab.viewInstanceId
-      ? organization
-      : {
-          ...organization,
-          activeViewInstanceId: exactTab.viewInstanceId,
-        };
-    return promotionClaimConflict(
-      focused,
-      organizationId,
-      promotion,
-      savedViewId,
-      "saved_view_binding_conflict",
-    );
+  if (exactTab?.savedViewId && exactTab.savedViewId !== savedViewId) {
+    return conflict(focusTab(organization, exactTab.viewInstanceId), "saved_view_binding_conflict");
   }
 
+  let claimed: MainWorkbenchOrganizationState;
   if (exactTab) {
-    let claimed = organization;
-    let claimedRuntimeId = exactTab.runtimeId;
-    if (exactTab.runtimeId === promotion.source.runtimeId) {
-      const sourceRuntime = claimed.runtimesById[promotion.source.runtimeId]!;
-      claimed = withRuntime(claimed, organizationId, {
-        id: sourceRuntime.id,
-        viewInstanceId: sourceRuntime.viewInstanceId,
-        targetKind: sourceRuntime.targetKind,
-        target: sourceRuntime.target,
-        host: { kind: "main", organizationId },
-      });
-    } else {
-      const existingRuntime = claimed.runtimesById[exactTab.runtimeId];
+    // Replacing a stale tab's runtime requires its old host to be inactive.
+    const replacingRuntime = exactTab.runtimeId !== source.runtimeId;
+    if (replacingRuntime) {
+      const existing = organization.runtimesById[exactTab.runtimeId];
       if (
-        !existingRuntime
-        || existingRuntime.viewInstanceId !== exactTab.viewInstanceId
-        || existingRuntime.targetKind !== exactTab.target.kind
-        || isLiveRuntimeHost(existingRuntime.host)
+        !existing
+        || existing.viewInstanceId !== exactTab.viewInstanceId
+        || existing.targetKind !== exactTab.target.kind
+        || isLiveRuntimeHost(existing.host)
       ) {
-        return promotionClaimConflict(
-          organization,
-          organizationId,
-          promotion,
-          savedViewId,
-          "existing_tab_runtime_unavailable",
-        );
+        return conflict(organization, "existing_tab_runtime_unavailable");
       }
-      const sourceRuntime = claimed.runtimesById[promotion.source.runtimeId]!;
-      claimed = withRuntime(claimed, organizationId, {
-        id: sourceRuntime.id,
-        viewInstanceId: sourceRuntime.viewInstanceId,
-        targetKind: sourceRuntime.targetKind,
-        target: sourceRuntime.target,
-        host: { kind: "main", organizationId },
-      });
-      if (claimed.runtimesById[sourceRuntime.id]?.host.kind !== "main") {
-        return promotionClaimConflict(
-          organization,
-          organizationId,
-          promotion,
-          savedViewId,
-          "existing_tab_runtime_unavailable",
-        );
-      }
-      claimedRuntimeId = sourceRuntime.id;
+    }
+    const main = setRuntimeHost(organization, organizationId, source.runtimeId, {
+      kind: "main",
+      organizationId,
+    });
+    const runtimeId = replacingRuntime
+      ? organization.runtimesById[source.runtimeId]!.id
+      : exactTab.runtimeId;
+    if (replacingRuntime && main.runtimesById[runtimeId]?.host.kind !== "main") {
+      return conflict(organization, "existing_tab_runtime_unavailable");
     }
     claimed = {
-      ...claimed,
+      ...main,
       activeViewInstanceId: exactTab.viewInstanceId,
-      tabsByViewInstanceId: exactTab.savedViewId === savedViewId
-        && exactTab.runtimeId === claimedRuntimeId
-        ? claimed.tabsByViewInstanceId
+      tabsByViewInstanceId: exactTab.savedViewId === savedViewId && exactTab.runtimeId === runtimeId
+        ? main.tabsByViewInstanceId
         : {
-            ...claimed.tabsByViewInstanceId,
+            ...main.tabsByViewInstanceId,
             [exactTab.viewInstanceId]: {
               ...exactTab,
               savedViewId,
-              runtimeId: claimedRuntimeId,
-              target: cloneTarget(promotion.source.target),
-              originContextKey: promotion.source.originContextKey,
+              runtimeId,
+              target: cloneTarget(source.target),
+              originContextKey: source.originContextKey,
             },
           },
     };
-    return withDetachingPromotion(
-      claimed,
-      organizationId,
-      promotion,
-      rollback,
-    );
+  } else {
+    const opened = openTab(organization, organizationId, source, savedViewId);
+    if (opened.outcome !== "opened") {
+      return conflict(
+        opened.organization,
+        opened.outcome === "binding_conflict"
+          ? "saved_view_binding_conflict"
+          : "main_host_claim_rejected",
+      );
+    }
+    claimed = opened.organization;
   }
 
-  const opened = openTab(
-    organization,
+  return withPromotion(claimed, promotion.id, {
+    ...promotion,
     organizationId,
-    {
-      viewInstanceId: promotion.source.viewInstanceId,
-      runtimeId: promotion.source.runtimeId,
-      target: promotion.source.target,
-      originContextKey: promotion.source.originContextKey,
-    },
-    savedViewId,
-  );
-  if (opened.outcome !== "opened") {
-    return promotionClaimConflict(
-      opened.organization,
-      organizationId,
-      promotion,
-      savedViewId,
-      opened.outcome === "binding_conflict"
-        ? "saved_view_binding_conflict"
-        : "main_host_claim_rejected",
-    );
-  }
-  return withDetachingPromotion(
-    opened.organization,
-    organizationId,
-    promotion,
+    status: "detaching",
     rollback,
-  );
+  });
 }
 
-function detachingPromotion(
+function finishDetach(
   organization: MainWorkbenchOrganizationState,
-  promotionId: string,
-  savedViewId: string,
-  expectedSourceRevision: number,
-): MainWorkbenchDetachingPromotion | null {
+  action: ActionOf<"promotion/detach-succeed" | "promotion/detach-fail">,
+): MainWorkbenchOrganizationState {
+  const { promotionId, savedViewId, expectedSourceRevision } = action;
   const promotion = organization.promotionsById[promotionId];
   if (
     !promotion
@@ -1407,99 +946,52 @@ function detachingPromotion(
     || promotion.savedViewId !== savedViewId
     || promotion.source.sourceRevision !== expectedSourceRevision
   ) {
-    return null;
+    return organization;
   }
-  const runtime = organization.runtimesById[promotion.source.runtimeId];
-  const tab = organization.tabsByViewInstanceId[promotion.source.viewInstanceId];
+  const { runtimeId, viewInstanceId } = promotion.source;
+  const runtime = organization.runtimesById[runtimeId];
+  const tab = organization.tabsByViewInstanceId[viewInstanceId];
   if (
     !runtime
-    || runtime.viewInstanceId !== promotion.source.viewInstanceId
+    || runtime.viewInstanceId !== viewInstanceId
     || runtime.host.kind !== "main"
     || runtime.host.organizationId !== promotion.organizationId
     || !tab
     || tab.runtimeId !== runtime.id
     || tab.savedViewId !== savedViewId
   ) {
-    return null;
+    return organization;
   }
-  return promotion;
-}
+  if (action.type === "promotion/detach-succeed") {
+    return clearPromotion(organization, promotion.id);
+  }
 
-function detachSucceedPromotion(
-  organization: MainWorkbenchOrganizationState,
-  promotionId: string,
-  savedViewId: string,
-  expectedSourceRevision: number,
-): MainWorkbenchOrganizationState {
-  const promotion = detachingPromotion(
+  const restored = failClaim(
     organization,
+    action.organizationId,
     promotionId,
-    savedViewId,
-    expectedSourceRevision,
+    promotion,
+    action.error,
   );
-  return promotion ? clearPromotion(organization, promotion.id) : organization;
-}
-
-function detachFailPromotion(
-  organization: MainWorkbenchOrganizationState,
-  organizationId: string,
-  promotionId: string,
-  savedViewId: string,
-  expectedSourceRevision: number,
-  error: string,
-): MainWorkbenchOrganizationState {
-  const promotion = detachingPromotion(
-    organization,
-    promotionId,
-    savedViewId,
-    expectedSourceRevision,
-  );
-  if (!promotion) return organization;
-
-  const restoredHost = restorePromotionSourceHost(
-    organization,
-    organizationId,
-    promotion.source,
-  );
-  const tabsByViewInstanceId = {
-    ...restoredHost.tabsByViewInstanceId,
-  };
-  let tabOrder = restoredHost.tabOrder;
+  const tabsByViewInstanceId = { ...restored.tabsByViewInstanceId };
+  let tabOrder = restored.tabOrder;
   if (promotion.rollback.tab) {
-    tabsByViewInstanceId[promotion.source.viewInstanceId] = cloneTab(
-      promotion.rollback.tab,
-    );
+    tabsByViewInstanceId[viewInstanceId] = cloneTab(promotion.rollback.tab);
   } else {
-    delete tabsByViewInstanceId[promotion.source.viewInstanceId];
-    tabOrder = tabOrder.filter(
-      (viewInstanceId) => viewInstanceId !== promotion.source.viewInstanceId,
-    );
+    delete tabsByViewInstanceId[viewInstanceId];
+    tabOrder = tabOrder.filter((id) => id !== viewInstanceId);
   }
   return {
-    ...restoredHost,
+    ...restored,
     activeViewInstanceId: promotion.rollback.activeViewInstanceId,
     tabOrder,
     tabsByViewInstanceId,
-    promotionsById: {
-      ...restoredHost.promotionsById,
-      [promotionId]: {
-        id: promotion.id,
-        organizationId,
-        clientMutationId: promotion.clientMutationId,
-        source: promotion.source,
-        status: "claim_failed",
-        savedViewId,
-        error,
-      },
-    },
   };
 }
 
 function updateRuntimeTarget(
   organization: MainWorkbenchOrganizationState,
-  runtimeId: string,
-  viewInstanceId: string,
-  target: MainWorkbenchTarget,
+  { runtimeId, viewInstanceId, target }: TabTarget,
 ): MainWorkbenchOrganizationState {
   const runtime = organization.runtimesById[runtimeId];
   if (
@@ -1524,9 +1016,7 @@ function updateRuntimeTarget(
 
 function updateTabTarget(
   organization: MainWorkbenchOrganizationState,
-  runtimeId: string,
-  viewInstanceId: string,
-  target: MainWorkbenchTarget,
+  { runtimeId, viewInstanceId, target }: TabTarget,
 ): MainWorkbenchOrganizationState {
   const tab = organization.tabsByViewInstanceId[viewInstanceId];
   const runtime = organization.runtimesById[runtimeId];
@@ -1557,216 +1047,61 @@ export function mainWorkbenchReducer(
   state: MainWorkbenchState,
   action: MainWorkbenchAction,
 ): MainWorkbenchState {
+  const update = (transition: OrganizationTransition) =>
+    updateOrganization(state, action.organizationId, transition);
+
   switch (action.type) {
     case "saved-tab/open":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        openTab(
-          organization,
-          action.organizationId,
-          action.tab,
-          action.savedViewId,
-        ).organization
-      ));
     case "session-tab/create":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        openTab(
-          organization,
-          action.organizationId,
-          action.tab,
-          null,
-        ).organization
-      ));
+      return update((organization) => openTab(
+        organization,
+        action.organizationId,
+        action.tab,
+        action.type === "saved-tab/open" ? action.savedViewId : null,
+      ).organization);
     case "tab/focus":
-      return updateOrganization(state, action.organizationId, (organization) => {
-        if (
-          organization.activeViewInstanceId === action.viewInstanceId
-          || !organization.tabsByViewInstanceId[action.viewInstanceId]
-        ) {
-          return organization;
-        }
-        return {
-          ...organization,
-          activeViewInstanceId: action.viewInstanceId,
-        };
-      });
+      return update((organization) => organization.tabsByViewInstanceId[action.viewInstanceId]
+        ? focusTab(organization, action.viewInstanceId)
+        : organization);
     case "tab/reorder":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        reorderTab(organization, action.viewInstanceId, action.toIndex)
-      ));
+      return update((organization) => reorderTab(organization, action.viewInstanceId, action.toIndex));
     case "tab/bind-saved-view":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        bindSavedView(organization, action.viewInstanceId, action.savedViewId)
-      ));
     case "tab/unbind-saved-view":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        unbindSavedView(organization, action.viewInstanceId, action.savedViewId)
-      ));
+      return update((organization) => updateBinding(organization, action));
     case "tab/close":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        closeTab(organization, action.organizationId, action.viewInstanceId)
-      ));
+      return update((organization) => closeTab(organization, action.organizationId, action.viewInstanceId));
     case "tab/update-target":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        updateTabTarget(
-          organization,
-          action.runtimeId,
-          action.viewInstanceId,
-          action.target,
-        )
-      ));
+      return update((organization) => updateTabTarget(organization, action));
     case "runtime/admit":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        withRuntime(organization, action.organizationId, action.runtime)
-      ));
+      return update((organization) => withRuntime(organization, action.organizationId, action.runtime));
     case "runtime/set-host":
-      return updateOrganization(state, action.organizationId, (organization) => {
-        const runtime = organization.runtimesById[action.runtimeId];
-        if (!runtime) return organization;
-        return withRuntime(organization, action.organizationId, {
-          id: runtime.id,
-          viewInstanceId: runtime.viewInstanceId,
-          targetKind: runtime.targetKind,
-          target: runtime.target,
-          host: action.host,
-        });
-      });
+      return update((organization) => setRuntimeHost(
+        organization,
+        action.organizationId,
+        action.runtimeId,
+        action.host,
+      ));
     case "runtime/update-target":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        updateRuntimeTarget(
-          organization,
-          action.runtimeId,
-          action.viewInstanceId,
-          action.target,
-        )
-      ));
+      return update((organization) => updateRuntimeTarget(organization, action));
     case "promotion/start":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        startPromotion(
-          organization,
-          action.organizationId,
-          action.promotionId,
-          action.source,
-          action.clientMutationId,
-        )
-      ));
+      return update((organization) => startPromotion(organization, action));
     case "promotion/server-commit":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        serverCommitPromotion(
-          organization,
-          action.organizationId,
-          action.promotionId,
-          action.savedViewId,
-          action.expectedSourceRevision,
-        )
-      ));
-    case "promotion/claim":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        claimPromotion(
-          organization,
-          action.organizationId,
-          action.promotionId,
-          action.savedViewId,
-          action.expectedSourceRevision,
-        )
-      ));
-    case "promotion/detach-succeed":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        detachSucceedPromotion(
-          organization,
-          action.promotionId,
-          action.savedViewId,
-          action.expectedSourceRevision,
-        )
-      ));
-    case "promotion/detach-fail":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        detachFailPromotion(
-          organization,
-          action.organizationId,
-          action.promotionId,
-          action.savedViewId,
-          action.expectedSourceRevision,
-          action.error,
-        )
-      ));
     case "promotion/server-fail":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        serverFailPromotion(
-          organization,
-          action.organizationId,
-          action.promotionId,
-          action.expectedSourceRevision,
-          action.error,
-        )
-      ));
     case "promotion/timeout":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        timeoutPromotion(
-          organization,
-          action.organizationId,
-          action.promotionId,
-          action.expectedSourceRevision,
-          action.error,
-        )
-      ));
-    case "promotion/retry":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        retryPromotion(
-          organization,
-          action.organizationId,
-          action.promotionId,
-          action.expectedSourceRevision,
-          action.nextSourceRevision,
-        )
-      ));
-    case "promotion/reconcile":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        reconcilePromotion(
-          organization,
-          action.organizationId,
-          action.promotionId,
-          action.expectedSourceRevision,
-          action.nextSourceRevision,
-        )
-      ));
+      return update((organization) => finishPersistence(organization, action));
+    case "promotion/claim":
     case "promotion/claim-fail":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        claimFailPromotion(
-          organization,
-          action.organizationId,
-          action.promotionId,
-          action.savedViewId,
-          action.expectedSourceRevision,
-          action.error,
-        )
-      ));
+      return update((organization) => claimPromotion(organization, action));
+    case "promotion/detach-succeed":
+    case "promotion/detach-fail":
+      return update((organization) => finishDetach(organization, action));
+    case "promotion/retry":
+    case "promotion/reconcile":
     case "promotion/claim-retry":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        retryPromotionClaim(
-          organization,
-          action.organizationId,
-          action.promotionId,
-          action.expectedSourceRevision,
-          action.nextSourceRevision,
-        )
-      ));
+      return update((organization) => retryPromotion(organization, action));
     case "promotion/discard":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        discardPromotion(
-          organization,
-          action.promotionId,
-          action.expectedSourceRevision,
-        )
-      ));
+      return update((organization) => discardPromotion(organization, action));
     case "promotion/cancel-saved-view":
-      return updateOrganization(state, action.organizationId, (organization) => (
-        cancelSavedViewPromotion(
-          organization,
-          action.organizationId,
-          action.promotionId,
-          action.savedViewId,
-          action.expectedSourceRevision,
-        )
-      ));
+      return update((organization) => cancelSavedViewPromotion(organization, action));
   }
 }

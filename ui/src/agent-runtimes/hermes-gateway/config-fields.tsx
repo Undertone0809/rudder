@@ -1,19 +1,13 @@
-import { DraftInput, Field, help } from "../../components/agent-config-primitives";
-import { PayloadTemplateJsonField } from "../runtime-json-fields";
+import { DraftInput, Field, inputClass } from "../../components/agent-config-primitives";
+import { renderRuntimeUrl } from "../http/config-fields";
+import { PayloadTemplateJsonField, renderGatewayTextField } from "../runtime-json-fields";
 import type { AgentRuntimeConfigFieldsProps } from "../types";
 
-const inputClass = "w-full rounded-md border border-border px-2.5 py-1.5 bg-transparent outline-none text-sm font-mono placeholder:text-muted-foreground/40";
-
-export function HermesGatewayConfigFields({ isCreate, values, set, config, eff, mark }: AgentRuntimeConfigFieldsProps) {
+export function HermesGatewayConfigFields(props: AgentRuntimeConfigFieldsProps) {
+  const { isCreate, values, set, config, eff, mark } = props;
   return (
     <>
-      <Field label="Hermes API Server URL" hint={help.webhookUrl}>
-        <DraftInput
-          value={isCreate ? values!.url : eff("agentRuntimeConfig", "url", String(config.url ?? ""))}
-          onCommit={(value) => isCreate ? set!({ url: value }) : mark("agentRuntimeConfig", "url", value || undefined)}
-          immediate className={inputClass} placeholder="http://127.0.0.1:8642"
-        />
-      </Field>
+      {renderRuntimeUrl(props, "Hermes API Server URL", "http://127.0.0.1:8642")}
       <Field label="API Server key">
         <DraftInput
           value={isCreate ? values!.apiKey ?? "" : eff("agentRuntimeConfig", "apiKey", String(config.apiKey ?? ""))}
@@ -23,13 +17,7 @@ export function HermesGatewayConfigFields({ isCreate, values, set, config, eff, 
       </Field>
       {!isCreate && (
         <>
-          <Field label="Model">
-            <DraftInput
-              value={eff("agentRuntimeConfig", "model", String(config.model ?? ""))}
-              onCommit={(value) => mark("agentRuntimeConfig", "model", value || undefined)}
-              immediate className={inputClass} placeholder="hermes-agent or configured route alias"
-            />
-          </Field>
+          {renderGatewayTextField(props, "model", "Model", "hermes-agent or configured route alias")}
           <Field label="Session strategy">
             <select value={String(eff("agentRuntimeConfig", "sessionKeyStrategy", String(config.sessionKeyStrategy ?? "issue")))} onChange={(event) => mark("agentRuntimeConfig", "sessionKeyStrategy", event.target.value)} className={inputClass}>
               <option value="issue">Per issue</option>
@@ -37,12 +25,10 @@ export function HermesGatewayConfigFields({ isCreate, values, set, config, eff, 
               <option value="run">Per run</option>
             </select>
           </Field>
-          <Field label="Session key">
-            <DraftInput value={eff("agentRuntimeConfig", "sessionKey", String(config.sessionKey ?? ""))} onCommit={(value) => mark("agentRuntimeConfig", "sessionKey", value || undefined)} immediate className={inputClass} placeholder="rudder" />
-          </Field>
+          {renderGatewayTextField(props, "sessionKey", "Session key", "rudder")}
         </>
       )}
-      <PayloadTemplateJsonField isCreate={isCreate} values={values} set={set} config={config} mark={mark} />
+      <PayloadTemplateJsonField {...props} />
     </>
   );
 }

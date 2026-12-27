@@ -1,77 +1,51 @@
 import {
   DraftInput,
   Field,
+  formatArgList,
   help,
+  inputClass,
+  parseCommaArgs,
 } from "../../components/agent-config-primitives";
 import type { AgentRuntimeConfigFieldsProps } from "../types";
 
-const inputClass =
-  "w-full rounded-md border border-border px-2.5 py-1.5 bg-transparent outline-none text-sm font-mono placeholder:text-muted-foreground/40";
-
-function formatArgList(value: unknown): string {
-  if (Array.isArray(value)) {
-    return value
-      .filter((item): item is string => typeof item === "string")
-      .join(", ");
-  }
-  return typeof value === "string" ? value : "";
-}
-
-function parseCommaArgs(value: string): string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-export function ProcessConfigFields({
-  isCreate,
-  values,
-  set,
-  config,
-  eff,
-  mark,
-}: AgentRuntimeConfigFieldsProps) {
+export function renderCommandFields(
+  { isCreate, values, set, config, eff, mark, disabled }: AgentRuntimeConfigFieldsProps,
+  localCommand?: string,
+) {
+  const local = localCommand !== undefined;
+  const args = local ? "extraArgs" : "args";
   return (
     <>
-      <Field label="Command" hint={help.command}>
+      <Field label="Command" hint={local ? help.localCommand : help.command}>
         <DraftInput
-          value={
-            isCreate
-              ? values!.command
-              : eff("agentRuntimeConfig", "command", String(config.command ?? ""))
-          }
-          onCommit={(v) =>
-            isCreate
-              ? set!({ command: v })
-              : mark("agentRuntimeConfig", "command", v || undefined)
-          }
+          value={isCreate
+            ? values!.command
+            : eff("agentRuntimeConfig", "command", String(config.command ?? ""))}
+          onCommit={(value) => isCreate
+            ? set!({ command: value })
+            : mark("agentRuntimeConfig", "command", value || undefined)}
           immediate
           className={inputClass}
-          placeholder="e.g. node, python"
+          placeholder={localCommand ?? "e.g. node, python"}
+          disabled={local ? disabled : undefined}
         />
       </Field>
-      <Field label="Args (comma-separated)" hint={help.args}>
+      <Field label={local ? "Extra args (comma-separated)" : "Args (comma-separated)"} hint={help[args]}>
         <DraftInput
-          value={
-            isCreate
-              ? values!.args
-              : eff("agentRuntimeConfig", "args", formatArgList(config.args))
-          }
-          onCommit={(v) =>
-            isCreate
-              ? set!({ args: v })
-              : mark(
-                  "agentRuntimeConfig",
-                  "args",
-                  v ? parseCommaArgs(v) : undefined,
-                )
-          }
+          value={isCreate ? values![args] : eff("agentRuntimeConfig", args, formatArgList(config[args]))}
+          onCommit={(value) => isCreate
+            ? set!({ [args]: value })
+            : mark("agentRuntimeConfig", args, value ? parseCommaArgs(value) : undefined)}
           immediate
           className={inputClass}
-          placeholder="e.g. script.js, --flag"
+          placeholder={local ? "e.g. --verbose, --foo=bar" : "e.g. script.js, --flag"}
+          disabled={local ? disabled : undefined}
         />
       </Field>
     </>
   );
+}
+
+export function ProcessConfigFields(props: AgentRuntimeConfigFieldsProps) {
+  return renderCommandFields(props);
 }

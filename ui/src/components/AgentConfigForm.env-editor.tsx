@@ -35,55 +35,27 @@ export function EnvVarEditor({
     secretId: string;
   };
 
+  function emptyRow(key = ""): Row {
+    return { key, source: "plain", plainValue: "", secretId: "" };
+  }
+
   function toRows(rec: Record<string, EnvBinding> | null | undefined): Row[] {
-    if (!rec || typeof rec !== "object") {
-      return [{ key: "", source: "plain", plainValue: "", secretId: "" }];
-    }
-    const entries = Object.entries(rec).map(([k, binding]) => {
+    if (!rec || typeof rec !== "object") return [emptyRow()];
+    const entries = Object.entries(rec).map(([key, binding]) => {
+      const row = emptyRow(key);
       if (typeof binding === "string") {
-        return {
-          key: k,
-          source: "plain" as const,
-          plainValue: binding,
-          secretId: "",
-        };
+        row.plainValue = binding;
+      } else if (typeof binding === "object" && binding !== null && "type" in binding) {
+        if (binding.type === "secret_ref") {
+          row.source = "secret";
+          row.secretId = typeof binding.secretId === "string" ? binding.secretId : "";
+        } else if (binding.type === "plain" && typeof binding.value === "string") {
+          row.plainValue = binding.value;
+        }
       }
-      if (
-        typeof binding === "object" &&
-        binding !== null &&
-        "type" in binding &&
-        (binding as { type?: unknown }).type === "secret_ref"
-      ) {
-        const recBinding = binding as { secretId?: unknown };
-        return {
-          key: k,
-          source: "secret" as const,
-          plainValue: "",
-          secretId: typeof recBinding.secretId === "string" ? recBinding.secretId : "",
-        };
-      }
-      if (
-        typeof binding === "object" &&
-        binding !== null &&
-        "type" in binding &&
-        (binding as { type?: unknown }).type === "plain"
-      ) {
-        const recBinding = binding as { value?: unknown };
-        return {
-          key: k,
-          source: "plain" as const,
-          plainValue: typeof recBinding.value === "string" ? recBinding.value : "",
-          secretId: "",
-        };
-      }
-      return {
-        key: k,
-        source: "plain" as const,
-        plainValue: "",
-        secretId: "",
-      };
+      return row;
     });
-    return [...entries, { key: "", source: "plain", plainValue: "", secretId: "" }];
+    return [...entries, emptyRow()];
   }
 
   const [rows, setRows] = useState<Row[]>(() => toRows(value));
@@ -98,7 +70,11 @@ export function EnvVarEditor({
     }
   }, [value]);
 
-  function emit(nextRows: Row[]) {
+  function commitRows(nextRows: Row[]) {
+    const last = nextRows.at(-1);
+    if (!last || last.key || last.plainValue || last.secretId) nextRows.push(emptyRow());
+    setRows(nextRows);
+
     const rec: Record<string, EnvBinding> = {};
     for (const row of nextRows) {
       const k = row.key.trim();
@@ -114,30 +90,11 @@ export function EnvVarEditor({
   }
 
   function updateRow(i: number, patch: Partial<Row>) {
-    const withPatch = rows.map((r, idx) => (idx === i ? { ...r, ...patch } : r));
-    if (
-      withPatch[withPatch.length - 1].key ||
-      withPatch[withPatch.length - 1].plainValue ||
-      withPatch[withPatch.length - 1].secretId
-    ) {
-      withPatch.push({ key: "", source: "plain", plainValue: "", secretId: "" });
-    }
-    setRows(withPatch);
-    emit(withPatch);
+    commitRows(rows.map((row, index) => index === i ? { ...row, ...patch } : row));
   }
 
   function removeRow(i: number) {
-    const next = rows.filter((_, idx) => idx !== i);
-    if (
-      next.length === 0 ||
-      next[next.length - 1].key ||
-      next[next.length - 1].plainValue ||
-      next[next.length - 1].secretId
-    ) {
-      next.push({ key: "", source: "plain", plainValue: "", secretId: "" });
-    }
-    setRows(next);
-    emit(next);
+    commitRows(rows.filter((_, index) => index !== i));
   }
 
   function defaultSecretName(key: string): string {

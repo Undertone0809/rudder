@@ -98,48 +98,23 @@ export function isOverlayDirty(o: Overlay): boolean {
   );
 }
 
-/* ---- Shared input class ---- */
-export const inputClass =
-  "w-full rounded-md border border-border px-2.5 py-1.5 bg-transparent outline-none text-sm font-mono placeholder:text-muted-foreground/40";
+export { formatArgList, inputClass, parseCommaArgs } from "./agent-config-primitives";
 
-export function parseCommaArgs(value: string): string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-export function formatArgList(value: unknown): string {
-  if (Array.isArray(value)) {
-    return value
-      .filter((item): item is string => typeof item === "string")
-      .join(", ");
-  }
-  return typeof value === "string" ? value : "";
-}
-
-const RUNTIME_THINKING_EFFORT_DEFINITIONS = {
-  claude_local: {
-    key: "effort",
-    label: "Thinking effort",
-  },
+const effortByRuntime = {
+  claude_local: { key: "effort", options: claudeLocalThinkingEffortOptionsForModel },
   codex_local: {
     key: "modelReasoningEffort",
-    label: "Thinking effort",
+    options: (model: string, metadata?: RuntimeModelMetadata) =>
+      withDefaultThinkingEffortOption("Auto", codexLocalReasoningEffortOptionsForModel(model, metadata)),
   },
-  opencode_local: {
-    key: "variant",
-    label: "Thinking effort",
-  },
-  pi_local: {
-    key: "thinking",
-    label: "Thinking effort",
-  },
-  cursor: {
-    key: "effort",
-    label: "Thinking effort",
-  },
+  opencode_local: { key: "variant", options: openCodeLocalVariantOptionsForModel },
+  pi_local: { key: "thinking", options: piLocalThinkingEffortOptionsForModel },
+  cursor: { key: "effort", options: cursorLocalThinkingEffortOptionsForModel },
 } as const;
+
+function supportsThinkingEffort(runtimeType: string): runtimeType is keyof typeof effortByRuntime {
+  return Object.hasOwn(effortByRuntime, runtimeType);
+}
 
 export const LOCAL_MODEL_RUNTIME_TYPES = [
   "claude_local",
@@ -215,7 +190,10 @@ export function defaultFallbackRuntime(primaryRuntimeType: string) {
 }
 
 export function defaultFallbackItem(primaryRuntimeType: string): ModelFallbackConfig {
-  const agentRuntimeType = defaultFallbackRuntime(primaryRuntimeType);
+  return defaultFallbackForRuntime(defaultFallbackRuntime(primaryRuntimeType));
+}
+
+export function defaultFallbackForRuntime(agentRuntimeType: string): ModelFallbackConfig {
   const config = defaultConfigForRuntime(agentRuntimeType);
   const model = typeof config.model === "string" ? config.model : defaultModelForRuntime(agentRuntimeType);
   return {
@@ -241,22 +219,14 @@ export function defaultFallbackItemForChain(
     "claude_local",
   ];
   for (const agentRuntimeType of preferredRuntimeTypes) {
-    const config = defaultConfigForRuntime(agentRuntimeType);
-    const model = typeof config.model === "string" ? config.model : defaultModelForRuntime(agentRuntimeType);
-    if (!existingKeys.has(`${agentRuntimeType}\u0000${model}`)) {
-      return {
-        agentRuntimeType,
-        model,
-        config,
-      };
-    }
+    const item = defaultFallbackForRuntime(agentRuntimeType);
+    if (!existingKeys.has(`${agentRuntimeType}\u0000${item.model}`)) return item;
   }
   return defaultFallbackItem(primaryRuntimeType);
 }
 
 export function thinkingEffortKeyForRuntime(agentRuntimeType: string) {
-  return RUNTIME_THINKING_EFFORT_DEFINITIONS[agentRuntimeType as keyof typeof RUNTIME_THINKING_EFFORT_DEFINITIONS]?.key
-    ?? "effort";
+  return supportsThinkingEffort(agentRuntimeType) ? effortByRuntime[agentRuntimeType].key : "effort";
 }
 
 export function thinkingEffortOptionsForRuntime(
@@ -264,47 +234,13 @@ export function thinkingEffortOptionsForRuntime(
   model = "",
   metadata?: RuntimeModelMetadata,
 ) {
-  const definition = RUNTIME_THINKING_EFFORT_DEFINITIONS[
-    agentRuntimeType as keyof typeof RUNTIME_THINKING_EFFORT_DEFINITIONS
-  ];
-  if (!definition) return [];
-  if (agentRuntimeType === "codex_local") {
-    return withDefaultThinkingEffortOption(
-      "Auto",
-      codexLocalReasoningEffortOptionsForModel(model, metadata),
-    ).map((option) => ({ id: option.value, label: option.label }));
-  }
-  if (agentRuntimeType === "claude_local") {
-    return claudeLocalThinkingEffortOptionsForModel(model, metadata).map((option) => ({
-      id: option.value,
-      label: option.label,
-    }));
-  }
-  if (agentRuntimeType === "opencode_local") {
-    return openCodeLocalVariantOptionsForModel(model, metadata).map((option) => ({
-      id: option.value,
-      label: option.label,
-    }));
-  }
-  if (agentRuntimeType === "pi_local") {
-    return piLocalThinkingEffortOptionsForModel(model, metadata).map((option) => ({
-      id: option.value,
-      label: option.label,
-    }));
-  }
-  if (agentRuntimeType === "cursor") {
-    return cursorLocalThinkingEffortOptionsForModel(model, metadata).map((option) => ({
-      id: option.value,
-      label: option.label,
-    }));
-  }
-  return [];
+  if (!supportsThinkingEffort(agentRuntimeType)) return [];
+  return effortByRuntime[agentRuntimeType].options(model, metadata)
+    .map((option) => ({ id: option.value, label: option.label }));
 }
 
-export function thinkingEffortLabelForRuntime(agentRuntimeType: string) {
-  return RUNTIME_THINKING_EFFORT_DEFINITIONS[
-    agentRuntimeType as keyof typeof RUNTIME_THINKING_EFFORT_DEFINITIONS
-  ]?.label ?? "Thinking effort";
+export function thinkingEffortLabelForRuntime(_agentRuntimeType: string) {
+  return "Thinking effort";
 }
 
 export function shouldShowThinkingEffort(
@@ -312,18 +248,9 @@ export function shouldShowThinkingEffort(
   model = "",
   metadata?: RuntimeModelMetadata,
 ) {
-  if (agentRuntimeType === "cursor") {
-    return thinkingEffortOptionsForRuntime(agentRuntimeType, model, metadata).length > 1;
-  }
-  if (
-    agentRuntimeType === "codex_local"
-    || agentRuntimeType === "claude_local"
-    || agentRuntimeType === "opencode_local"
-    || agentRuntimeType === "pi_local"
-  ) {
-    return thinkingEffortOptionsForRuntime(agentRuntimeType, model, metadata).length > 1;
-  }
-  return agentRuntimeType in RUNTIME_THINKING_EFFORT_DEFINITIONS;
+  return supportsThinkingEffort(agentRuntimeType)
+    ? thinkingEffortOptionsForRuntime(agentRuntimeType, model, metadata).length > 1
+    : agentRuntimeType in effortByRuntime;
 }
 
 export function hasClearedConfigValue(configPatch: Record<string, unknown>) {

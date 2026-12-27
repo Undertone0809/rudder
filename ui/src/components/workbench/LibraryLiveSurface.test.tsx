@@ -260,6 +260,45 @@ describe("LibraryLiveSurface", () => {
     );
   });
 
+  it("serializes a newer edit against the content acknowledged by an in-flight save", async () => {
+    vi.useFakeTimers();
+    let finish!: (detail: OrganizationWorkspaceFileDetail) => void;
+    updateWorkspaceFile
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce(file("second"));
+    renderFileHarness();
+    const editor = host!.querySelector<HTMLTextAreaElement>('[data-testid="mock-markdown-editor"]')!;
+    for (const value of ["first", "second"]) {
+      act(() => changeEditor(editor, value));
+      await act(async () => vi.advanceTimersByTimeAsync(700));
+    }
+    expect(updateWorkspaceFile).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finish(file("first"));
+      await vi.advanceTimersByTimeAsync(701);
+    });
+    expect(updateWorkspaceFile.mock.calls).toEqual([
+      ["org-a", "reports/growth.md", { content: "first", expectedContent: "hello" }],
+      ["org-a", "reports/growth.md", { content: "second", expectedContent: "first" }],
+    ]);
+    expect(editor.value).toBe("second");
+    expect(host!.querySelector('[role="status"]')?.textContent).toContain("Saved");
+  });
+
+  it("accepts a lost save response only after reading the same content back", async () => {
+    vi.useFakeTimers();
+    updateWorkspaceFile.mockRejectedValueOnce(new Error("Connection reset"));
+    readWorkspaceFile.mockResolvedValueOnce(file("accepted"));
+    renderFileHarness();
+    const editor = host!.querySelector<HTMLTextAreaElement>('[data-testid="mock-markdown-editor"]')!;
+    act(() => changeEditor(editor, "accepted"));
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(readWorkspaceFile).toHaveBeenCalledWith("org-a", "reports/growth.md");
+    expect(updateWorkspaceFile).toHaveBeenCalledTimes(1);
+    expect(host!.querySelector('[role="status"]')?.textContent).toContain("Saved");
+    expect(host!.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("restores the file open selector on promoted Library file surfaces", async () => {
     const openWorkspaceFileInIde = vi.fn(async () => undefined);
     const openWorkspaceFileLocation = vi.fn(async () => undefined);

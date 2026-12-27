@@ -1,51 +1,32 @@
 import { useEffect, useState } from "react";
-import { Field, help } from "../components/agent-config-primitives";
+import { DraftInput, Field, help, inputClass } from "../components/agent-config-primitives";
 import type { AgentRuntimeConfigFieldsProps } from "./types";
 
 // TODO(issue-worktree-support): re-enable this UI once the workflow is ready to ship.
 const SHOW_EXPERIMENTAL_ISSUE_WORKTREE_UI = false;
 
-const inputClass =
-  "w-full rounded-md border border-border px-2.5 py-1.5 bg-transparent outline-none text-sm font-mono placeholder:text-muted-foreground/40";
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function formatJsonObject(value: unknown): string {
-  const record = asRecord(value);
-  return Object.keys(record).length > 0 ? JSON.stringify(record, null, 2) : "";
-}
-
-function updateJsonConfig(
-  isCreate: boolean,
-  key: "runtimeServicesJson" | "payloadTemplateJson",
-  next: string,
-  set: AgentRuntimeConfigFieldsProps["set"],
-  mark: AgentRuntimeConfigFieldsProps["mark"],
-  configKey: string,
+export function renderGatewayTextField(
+  { config, eff, mark }: AgentRuntimeConfigFieldsProps,
+  field: "model" | "role" | "rudderApiUrl" | "sessionKey",
+  label: string,
+  placeholder: string,
+  fallback = "",
 ) {
-  if (isCreate) {
-    set?.({ [key]: next });
-    return;
-  }
+  return (
+    <Field label={label}>
+      <DraftInput
+        value={eff("agentRuntimeConfig", field, String(config[field] ?? fallback))}
+        onCommit={(value) => mark("agentRuntimeConfig", field, value || undefined)}
+        immediate
+        className={inputClass}
+        placeholder={placeholder}
+      />
+    </Field>
+  );
+}
 
-  const trimmed = next.trim();
-  if (!trimmed) {
-    mark("agentRuntimeConfig", configKey, undefined);
-    return;
-  }
-
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      mark("agentRuntimeConfig", configKey, parsed);
-    }
-  } catch {
-    // Keep local draft until JSON is valid.
-  }
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 type JsonFieldProps = Pick<
@@ -53,70 +34,66 @@ type JsonFieldProps = Pick<
   "isCreate" | "values" | "set" | "config" | "mark"
 >;
 
-export function RuntimeServicesJsonField({
+function JsonField({
   isCreate,
   values,
   set,
   config,
   mark,
-}: JsonFieldProps) {
-  if (!SHOW_EXPERIMENTAL_ISSUE_WORKTREE_UI) {
-    return null;
-  }
-
-  const existing = formatJsonObject(config.workspaceRuntime);
+  field,
+}: JsonFieldProps & { field: "runtimeServicesJson" | "payloadTemplateJson" }) {
+  const services = field === "runtimeServicesJson";
+  const configKey = services ? "workspaceRuntime" : "payloadTemplate";
+  const current = config[configKey];
+  const existing = isJsonObject(current) && Object.keys(current).length > 0
+    ? JSON.stringify(current, null, 2)
+    : "";
   const [draft, setDraft] = useState(existing);
 
   useEffect(() => {
     if (!isCreate) setDraft(existing);
   }, [existing, isCreate]);
 
-  const value = isCreate ? values?.runtimeServicesJson ?? "" : draft;
+  function updateDraft(next: string) {
+    if (isCreate) {
+      set?.({ [field]: next });
+      return;
+    }
+
+    setDraft(next);
+    const trimmed = next.trim();
+    if (!trimmed) {
+      mark("agentRuntimeConfig", configKey, undefined);
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (isJsonObject(parsed)) mark("agentRuntimeConfig", configKey, parsed);
+    } catch {
+      // Keep local draft until JSON is valid.
+    }
+  }
 
   return (
-    <Field label="Runtime services JSON" hint={help.runtimeServicesJson}>
+    <Field label={services ? "Runtime services JSON" : "Payload template JSON"} hint={help[field]}>
       <textarea
-        className={`${inputClass} min-h-[148px]`}
-        value={value}
-        onChange={(e) => {
-          const next = e.target.value;
-          if (!isCreate) setDraft(next);
-          updateJsonConfig(isCreate, "runtimeServicesJson", next, set, mark, "workspaceRuntime");
-        }}
-        placeholder={`{\n  "services": [\n    {\n      "name": "preview",\n      "lifecycle": "ephemeral",\n      "metadata": {\n        "purpose": "remote preview"\n      }\n    }\n  ]\n}`}
+        className={inputClass + (services ? " min-h-[148px]" : " min-h-[132px]")}
+        value={isCreate ? values?.[field] ?? "" : draft}
+        onChange={(e) => updateDraft(e.target.value)}
+        placeholder={services
+          ? `{\n  "services": [\n    {\n      "name": "preview",\n      "lifecycle": "ephemeral",\n      "metadata": {\n        "purpose": "remote preview"\n      }\n    }\n  ]\n}`
+          : `{\n  "agentId": "remote-agent-123",\n  "metadata": {\n    "team": "platform"\n  }\n}`}
       />
     </Field>
   );
 }
 
-export function PayloadTemplateJsonField({
-  isCreate,
-  values,
-  set,
-  config,
-  mark,
-}: JsonFieldProps) {
-  const existing = formatJsonObject(config.payloadTemplate);
-  const [draft, setDraft] = useState(existing);
+export function RuntimeServicesJsonField(props: JsonFieldProps) {
+  if (!SHOW_EXPERIMENTAL_ISSUE_WORKTREE_UI) return null;
+  return <JsonField {...props} field="runtimeServicesJson" />;
+}
 
-  useEffect(() => {
-    if (!isCreate) setDraft(existing);
-  }, [existing, isCreate]);
-
-  const value = isCreate ? values?.payloadTemplateJson ?? "" : draft;
-
-  return (
-    <Field label="Payload template JSON" hint={help.payloadTemplateJson}>
-      <textarea
-        className={`${inputClass} min-h-[132px]`}
-        value={value}
-        onChange={(e) => {
-          const next = e.target.value;
-          if (!isCreate) setDraft(next);
-          updateJsonConfig(isCreate, "payloadTemplateJson", next, set, mark, "payloadTemplate");
-        }}
-        placeholder={`{\n  "agentId": "remote-agent-123",\n  "metadata": {\n    "team": "platform"\n  }\n}`}
-      />
-    </Field>
-  );
+export function PayloadTemplateJsonField(props: JsonFieldProps) {
+  return <JsonField {...props} field="payloadTemplateJson" />;
 }

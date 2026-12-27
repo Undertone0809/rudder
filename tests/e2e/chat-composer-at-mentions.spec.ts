@@ -78,6 +78,7 @@ test("chat composer inserts every @ reference type with Tab and keeps typing aft
   const hostChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
     data: {
       title: hostChatTitle,
+      initialMessage: { body: "Editor setup." },
       preferredAgentId: agent.id,
     },
   });
@@ -87,6 +88,7 @@ test("chat composer inserts every @ reference type with Tab and keeps typing aft
   const referencedChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
     data: {
       title: referencedChatTitle,
+      initialMessage: { body: "Editor setup." },
       summary: "Composer @ mention target chat.",
       preferredAgentId: agent.id,
     },
@@ -271,6 +273,7 @@ test("chat composer sends pasted text after a clicked issue reference token", as
   const chatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
     data: {
       title: `Issue send ${suffix}`,
+      initialMessage: { body: "Editor setup." },
       preferredAgentId: agent.id,
     },
   });
@@ -328,6 +331,7 @@ test("chat composer keeps typing after clicked chat references and aligns agent 
   const hostChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
     data: {
       title: `Geometry host ${suffix}`,
+      initialMessage: { body: "Editor setup." },
       preferredAgentId: agent.id,
     },
   });
@@ -337,6 +341,7 @@ test("chat composer keeps typing after clicked chat references and aligns agent 
   const referencedChatRes = await page.request.post(`/api/orgs/${organization.id}/chats`, {
     data: {
       title: `Geometry referenced chat ${suffix}`,
+      initialMessage: { body: "Editor setup." },
       preferredAgentId: agent.id,
     },
   });
