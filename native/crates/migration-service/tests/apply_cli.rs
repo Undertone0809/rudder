@@ -564,14 +564,19 @@ async fn native_operator_applies_upgrades_and_restores_real_recovery_point() {
         .as_str()
         .expect("non-empty upgrade keeps recovery SQL");
     assert!(Path::new(backup).is_file());
-    let restored = Command::new(&psql)
+    assert!(backup.ends_with(".sql.gz"));
+    let mut sql = flate2::read::GzDecoder::new(fs::File::open(backup).unwrap());
+    let mut restoring = Command::new(&psql)
         .arg("--dbname")
         .arg(&restored_url)
-        .args(["--no-psqlrc", "--set", "ON_ERROR_STOP=1", "--file", backup])
+        .args(["--no-psqlrc", "--set", "ON_ERROR_STOP=1", "--file", "-"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
+        .stderr(Stdio::null())
+        .spawn()
         .unwrap();
+    std::io::copy(&mut sql, &mut restoring.stdin.take().unwrap()).unwrap();
+    let restored = restoring.wait_with_output().unwrap();
     assert!(
         restored.status.success(),
         "recovery SQL must actually restore in a fresh database"

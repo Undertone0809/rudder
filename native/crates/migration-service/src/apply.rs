@@ -23,7 +23,7 @@ use std::{
     collections::HashSet,
     fs::{self, File},
     future::Future,
-    io::Read,
+    io::{self, BufRead, BufReader, Read},
     path::PathBuf,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -250,14 +250,17 @@ const DRIZZLE_SCHEMA: &str = "drizzle";
 const MIGRATION_HISTORY_TABLE: &str = "__drizzle_migrations";
 const STATEMENT_BREAKPOINT: &str = "--> statement-breakpoint";
 const ADVISORY_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
-const MAX_RECOVERY_POINT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+// Bound both disk use and expansion during verification. Large text dumps
+// can exceed the stored limit even when their gzip representation fits.
+pub(crate) const MAX_RECOVERY_POINT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub(crate) const MAX_EXPANDED_SQL: u64 = 16 * 1024 * 1024 * 1024;
 const CANCEL_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 const CANCEL_ROLLBACK_TIMEOUT: Duration = Duration::from_secs(10);
 const BACKEND_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 const BACKEND_IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A backup provider's claim about one completed migration recovery point.
-/// The apply service independently checks the file, size, checksum, and plain
+/// The apply service independently checks stored bytes, SHA-256 and decoded
 /// `pg_dump` structure, including the actual migration-journal table and data
 /// block, before allowing any schema or history mutation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1587,12 +1590,57 @@ pub(crate) fn validate_recovery_point(
         )));
     }
 
-    let mut file = File::open(&receipt.path).map_err(|error| {
-        MigrationApplyError::InvalidRecoveryPoint(format!(
-            "backup file could not be opened: {error}"
-        ))
-    })?;
-    let mut hasher = Sha256::new();
+    let file = File::open(&receipt.path).map_err(invalid_read)?;
+    let mut stored = StoredDump {
+        file,
+        digest: Sha256::new(),
+    };
+    let name = receipt
+        .path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    if name.ends_with(".gz") || name.ends_with(".gz.partial") {
+        let mut input = BufReader::with_capacity(128 * 1024, &mut stored);
+        let mut decoder = flate2::bufread::GzDecoder::new(&mut input);
+        inspect_sql(&mut decoder, MAX_EXPANDED_SQL)?;
+        // A second member or unverified bytes could change what gzip -dc
+        // sends to psql. Accept exactly one complete gzip member.
+        if !input.fill_buf().map_err(invalid_read)?.is_empty() {
+            return Err(MigrationApplyError::InvalidRecoveryPoint(
+                "extra bytes after recovery archive".to_owned(),
+            ));
+        }
+    } else {
+        inspect_sql(&mut stored, MAX_RECOVERY_POINT_BYTES)?;
+    }
+    if format!("{:x}", stored.digest.finalize()) != receipt.sha256 {
+        return Err(MigrationApplyError::InvalidRecoveryPoint(
+            "backup checksum does not match the receipt".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+struct StoredDump {
+    file: File,
+    digest: Sha256,
+}
+
+impl Read for StoredDump {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.digest.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+fn invalid_read(error: io::Error) -> MigrationApplyError {
+    MigrationApplyError::InvalidRecoveryPoint(format!("backup file could not be read: {error}"))
+}
+
+fn inspect_sql(mut file: impl Read, limit: u64) -> Result<(), MigrationApplyError> {
+    let mut remaining = limit;
     let mut buffer = [0_u8; 64 * 1024];
     let mut prefix = Vec::with_capacity(b"-- Rudder database backup".len());
     let mut structure = RecoveryDumpStructure::default();
@@ -1607,7 +1655,9 @@ pub(crate) fn validate_recovery_point(
         if read == 0 {
             break;
         }
-        hasher.update(&buffer[..read]);
+        remaining = remaining.checked_sub(read as u64).ok_or_else(|| {
+            MigrationApplyError::InvalidRecoveryPoint("expanded SQL exceeds limit".to_owned())
+        })?;
         if prefix.len() < b"-- Rudder database backup".len() {
             let missing = b"-- Rudder database backup".len() - prefix.len();
             prefix.extend_from_slice(&buffer[..read.min(missing)]);
@@ -1627,16 +1677,6 @@ pub(crate) fn validate_recovery_point(
     }
     if line_length > 0 {
         inspect_recovery_dump_line(&line_prefix, line_length, &mut structure);
-    }
-    let actual_sha = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    if actual_sha != receipt.sha256 {
-        return Err(MigrationApplyError::InvalidRecoveryPoint(
-            "backup checksum does not match the receipt".to_owned(),
-        ));
     }
     if !prefix.starts_with(b"-- Rudder database backup") {
         return Err(MigrationApplyError::InvalidRecoveryPoint(
@@ -2416,6 +2456,44 @@ mod tests {
                 ),
                 "invalid backup case {index} unexpectedly passed"
             );
+        }
+    }
+
+    #[test]
+    fn gzip_receipt_verifies_stored_bytes_and_exactly_one_complete_sql_stream() {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pre-migration.sql.gz");
+        let encode = |sql: &[u8]| {
+            let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+            gzip.write_all(sql).unwrap();
+            gzip.finish().unwrap()
+        };
+        let sql = complete_recovery_dump();
+        let good = encode(sql);
+        fs::write(&path, &good).unwrap();
+        let mut receipt = receipt_for_content(path.clone(), &good);
+        validate_recovery_point(&receipt).unwrap();
+        receipt.sha256 = sha256_hex(sql);
+        assert!(validate_recovery_point(&receipt).is_err());
+        assert!(inspect_sql(sql, sql.len() as u64 - 1).is_err());
+
+        let mut corrupt = good.clone();
+        let crc = corrupt.len() - 8;
+        corrupt[crc] ^= 1;
+        for invalid in [
+            corrupt,
+            good[..good.len() - 1].to_vec(),
+            [good.as_slice(), b"junk"].concat(),
+            [good.as_slice(), &encode(b"SELECT 1;")].concat(),
+            encode(b"-- Rudder database backup\n-- PostgreSQL database dump complete\n"),
+            sql.to_vec(),
+        ] {
+            fs::write(&path, &invalid).unwrap();
+            // A matching checksum alone must never authorize a migration.
+            let receipt = receipt_for_content(path.clone(), &invalid);
+            assert!(validate_recovery_point(&receipt).is_err());
         }
     }
 

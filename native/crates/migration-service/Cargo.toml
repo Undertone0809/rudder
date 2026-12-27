@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+flate2 = "1"
+tempfile = "3.23"
 rudder-migration-core = { path = "../migration-core" }
 rudder-migration-history-core = { path = "../migration-history-core" }
 rudder-migration-history-postgres = { path = "../migration-history-postgres" }
@@ -15,7 +17,7 @@ url = "2.5"
 percent-encoding = "2.3"
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio-rustls"] }
 thiserror = "2.0"
-tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "time", "process", "signal", "fs"] }
+tokio = { version = "1.47", features = ["macros", "rt-multi-thread", "time", "process", "signal", "fs", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { version = "1", features = ["v4"] }
 
@@ -24,6 +26,3 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
-
-[dev-dependencies]
-tempfile = "3.23"
