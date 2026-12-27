@@ -1264,6 +1264,12 @@ fn string_field<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
+fn error_message(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .or_else(|| value.get("message").and_then(Value::as_str))
+}
+
 fn claude_summary(output: &ProcessOutput) -> (String, String) {
     let mut assistant_texts = Vec::new();
     let mut result_text = String::new();
@@ -1289,13 +1295,9 @@ fn claude_summary(output: &ProcessOutput) -> (String, String) {
                 result_text = string_field(&event, "result").trim().to_owned();
                 if let Some(values) = event.get("errors").and_then(Value::as_array) {
                     for value in values {
-                        let message = if let Some(message) = value.as_str() {
-                            message.to_owned()
-                        } else {
-                            string_field(value, "message").to_owned()
-                        };
-                        if !message.trim().is_empty() {
-                            errors.push(message);
+                        if let Some(message) = error_message(value).filter(|s| !s.trim().is_empty())
+                        {
+                            errors.push(message.to_owned());
                         }
                     }
                 }
@@ -1374,26 +1376,14 @@ fn opencode_summary(output: &ProcessOutput) -> (String, String) {
         {
             messages.push(text.trim().to_owned());
         }
-        if string_field(&event, "type") == "error" {
-            let err = event.get("error").unwrap_or(&Value::Null);
-            let message = err
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| {
-                    err.get("message")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .or_else(|| {
-                    event
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .unwrap_or_default();
-            if !message.is_empty() {
-                errors.push(message);
-            }
+        if string_field(&event, "type") == "error"
+            && let Some(message) = event
+                .get("error")
+                .and_then(error_message)
+                .or_else(|| event.get("message").and_then(Value::as_str))
+                .filter(|s| !s.is_empty())
+        {
+            errors.push(message.to_owned());
         }
     }
     (messages.join("\n\n").trim().to_owned(), errors.join("\n"))
@@ -1490,18 +1480,8 @@ fn cursor_summary(output: &ProcessOutput) -> (String, String) {
                         .or_else(|| event.get("message"))
                         .or_else(|| event.get("detail"))
                         .unwrap_or(&Value::Null);
-                    let text = value
-                        .as_str()
-                        .map(str::to_owned)
-                        .or_else(|| {
-                            value
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                        })
-                        .unwrap_or_default();
-                    if !text.is_empty() {
-                        errors.push(text);
+                    if let Some(text) = error_message(value).filter(|s| !s.is_empty()) {
+                        errors.push(text.to_owned());
                     }
                 }
                 if string_field(&event, "type") == "result"
@@ -1519,6 +1499,99 @@ fn cursor_summary(output: &ProcessOutput) -> (String, String) {
 
 fn event_type_is_error(value: &Value) -> bool {
     string_field(value, "type") == "error"
+}
+
+enum HelloProbe {
+    Claude,
+    Codex,
+    OpenCode,
+    Pi,
+    Cursor,
+}
+
+impl HelloProbe {
+    fn outcome(self, output: &ProcessOutput, warned: bool) -> Option<String> {
+        let (name, (summary, errors), warnings): (_, _, &[&str]) = match self {
+            Self::Claude => ("Claude", claude_summary(output), &[]),
+            Self::Codex => (
+                "Codex",
+                codex_summary(output),
+                &[
+                    "not logged in",
+                    "login required",
+                    "authentication required",
+                    "unauthorized",
+                    "invalid api key",
+                    "api key required",
+                    "api_key_required",
+                ],
+            ),
+            Self::OpenCode => (
+                "OpenCode",
+                opencode_summary(output),
+                &[
+                    "authentication required",
+                    "api key",
+                    "invalid api key",
+                    "not logged in",
+                    "opencode auth login",
+                    "free usage exceeded",
+                    "providermodelnotfounderror",
+                    "model not found",
+                ],
+            ),
+            Self::Pi => (
+                "Pi",
+                pi_summary(output),
+                &[
+                    "authentication required",
+                    "api key",
+                    "invalid api key",
+                    "not logged in",
+                    "free usage exceeded",
+                    "membership benefits",
+                    "membership is active",
+                    "401",
+                    "unauthorized",
+                ],
+            ),
+            Self::Cursor => (
+                "Cursor",
+                cursor_summary(output),
+                &[
+                    "authentication required",
+                    "not authenticated",
+                    "not logged in",
+                    "unauthorized",
+                    "invalid api key",
+                    "cursor_api_key",
+                    "api key required",
+                    "run 'agent login' first",
+                    "usage limit",
+                    "get cursor pro",
+                    "quota",
+                    "rate limit",
+                    "too many requests",
+                    "429",
+                    "billing",
+                ],
+            ),
+        };
+        let evidence =
+            format!("{errors}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
+        // Claude login prompts override even a successful greeting. Pi can
+        // report a failed turn in its event stream while exiting successfully.
+        if output.timed_out || (matches!(self, Self::Claude) && claude_auth_required(&evidence)) {
+            return Some(blocking_warn());
+        }
+        if output.status == Some(0) && (!matches!(self, Self::Pi) || errors.is_empty()) {
+            return (warned || !contains_hello(&summary)).then(blocking_warn);
+        }
+        if warnings.iter().any(|pattern| evidence.contains(pattern)) {
+            return Some(blocking_warn());
+        }
+        Some(format!("{name} hello probe failed."))
+    }
 }
 
 async fn test_claude(org_id: &str, config: &Value) -> Result<Option<String>, String> {
@@ -1604,19 +1677,7 @@ async fn test_claude(org_id: &str, config: &Value) -> Result<Option<String>, Str
         45,
     )
     .await?;
-    let (summary, parsed_errors) = claude_summary(&output);
-    let evidence =
-        format!("{parsed_errors}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-    if claude_auth_required(&evidence) {
-        warned = true;
-    } else if contains_hello(&summary) && (output.status == Some(0) || output.timed_out) {
-        warned |= output.timed_out;
-    } else if output.timed_out || output.status == Some(0) {
-        warned = true;
-    } else {
-        return Ok(Some("Claude hello probe failed.".to_owned()));
-    }
-    Ok(warned.then(blocking_warn))
+    Ok(HelloProbe::Claude.outcome(&output, warned))
 }
 
 async fn test_codex(org_id: &str, config: &Value) -> Result<Option<String>, String> {
@@ -1649,29 +1710,7 @@ async fn test_codex(org_id: &str, config: &Value) -> Result<Option<String>, Stri
         seconds,
     )
     .await?;
-    let (summary, parsed_error) = codex_summary(&output);
-    let evidence =
-        format!("{parsed_error}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-    if output.timed_out {
-        Ok(Some(blocking_warn()))
-    } else if output.status == Some(0) {
-        Ok((!contains_hello(&summary)).then(blocking_warn))
-    } else if [
-        "not logged in",
-        "login required",
-        "authentication required",
-        "unauthorized",
-        "invalid api key",
-        "api key required",
-        "api_key_required",
-    ]
-    .iter()
-    .any(|pattern| evidence.contains(pattern))
-    {
-        Ok(Some(blocking_warn()))
-    } else {
-        Ok(Some("Codex hello probe failed.".to_owned()))
-    }
+    Ok(HelloProbe::Codex.outcome(&output, false))
 }
 
 fn codex_probe_args(config: &Value) -> Vec<String> {
@@ -1765,33 +1804,7 @@ async fn test_opencode(config: &Value) -> Result<Option<String>, String> {
         60,
     )
     .await?;
-    let (summary, parsed_error) = opencode_summary(&output);
-    let evidence =
-        format!("{parsed_error}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-    if output.timed_out {
-        warned = true;
-    } else if output.status == Some(0) {
-        if !contains_hello(&summary) {
-            warned = true;
-        }
-    } else if [
-        "authentication required",
-        "api key",
-        "invalid api key",
-        "not logged in",
-        "opencode auth login",
-        "free usage exceeded",
-        "providermodelnotfounderror",
-        "model not found",
-    ]
-    .iter()
-    .any(|pattern| evidence.contains(pattern))
-    {
-        warned = true;
-    } else {
-        return Ok(Some("OpenCode hello probe failed.".to_owned()));
-    }
-    Ok(warned.then(blocking_warn))
+    Ok(HelloProbe::OpenCode.outcome(&output, warned))
 }
 
 async fn test_pi(org_id: &str, config: &Value) -> Result<Option<String>, String> {
@@ -1828,7 +1841,6 @@ async fn test_pi(org_id: &str, config: &Value) -> Result<Option<String>, String>
     let (provider, model_id) = configured_model
         .split_once('/')
         .unwrap_or(("", configured_model.as_str()));
-    let mut warned = discovery_warning;
     let mut args = vec![
         "-p".into(),
         "Respond with hello.".into(),
@@ -1847,34 +1859,7 @@ async fn test_pi(org_id: &str, config: &Value) -> Result<Option<String>, String>
     args.extend(["--tools".into(), "read".into()]);
     let args = append_extra_args(config, args);
     let output = run_command(&command, &args, &cwd, &probe_config, None, 60).await?;
-    let (summary, parsed_errors) = pi_summary(&output);
-    let evidence =
-        format!("{parsed_errors}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-    if output.timed_out {
-        warned = true;
-    } else if output.status == Some(0) && parsed_errors.is_empty() {
-        if !contains_hello(&summary) {
-            warned = true;
-        }
-    } else if [
-        "authentication required",
-        "api key",
-        "invalid api key",
-        "not logged in",
-        "free usage exceeded",
-        "membership benefits",
-        "membership is active",
-        "401",
-        "unauthorized",
-    ]
-    .iter()
-    .any(|pattern| evidence.contains(pattern))
-    {
-        warned = true;
-    } else {
-        return Ok(Some("Pi hello probe failed.".to_owned()));
-    }
-    Ok(warned.then(blocking_warn))
+    Ok(HelloProbe::Pi.outcome(&output, discovery_warning))
 }
 
 async fn test_cursor(config: &Value) -> Result<Option<String>, String> {
@@ -1886,7 +1871,7 @@ async fn test_cursor(config: &Value) -> Result<Option<String>, String> {
     if let Some(error) = command_error(&command, &cwd, config) {
         return Ok(Some(error));
     }
-    let mut warned = env_nonempty(config, "CURSOR_API_KEY").is_none();
+    let warned = env_nonempty(config, "CURSOR_API_KEY").is_none();
     if !command_basename_matches(&command, &["cursor-agent", "agent"]) {
         return Ok(warned.then(blocking_warn));
     }
@@ -1919,38 +1904,7 @@ async fn test_cursor(config: &Value) -> Result<Option<String>, String> {
         .unwrap_or(90)
         .max(1);
     let output = run_command(&command, &args, &cwd, config, None, seconds).await?;
-    let (summary, parsed_error) = cursor_summary(&output);
-    let evidence =
-        format!("{parsed_error}\n{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-    if output.timed_out {
-        warned = true;
-    } else if output.status == Some(0) {
-        warned |= !contains_hello(&summary);
-    } else if [
-        "authentication required",
-        "not authenticated",
-        "not logged in",
-        "unauthorized",
-        "invalid api key",
-        "cursor_api_key",
-        "api key required",
-        "run 'agent login' first",
-        "usage limit",
-        "get cursor pro",
-        "quota",
-        "rate limit",
-        "too many requests",
-        "429",
-        "billing",
-    ]
-    .iter()
-    .any(|pattern| evidence.contains(pattern))
-    {
-        warned = true;
-    } else {
-        return Ok(Some("Cursor hello probe failed.".to_owned()));
-    }
-    Ok(warned.then(blocking_warn))
+    Ok(HelloProbe::Cursor.outcome(&output, warned))
 }
 
 fn extra_args(config: &Value) -> Vec<String> {

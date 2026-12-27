@@ -1,5 +1,6 @@
 //! Approval, association and label GET projections. Mutations retain their
 //! existing owner; every joined row is scoped to the authorized target org.
+use crate::row_projection::{APPROVAL_COLUMNS, LABEL_COLUMNS, array, columns, json_object};
 use crate::{
     StoreError,
     request_reads::{redaction, timestamp},
@@ -53,71 +54,35 @@ pub enum ApprovalReadError {
 }
 
 pub(crate) fn projection(table: &str) -> String {
-    let fields: &[(&str, &str)] = match table {
-        "approvals" => &[
-            ("id", "id"),
-            ("orgId", "org_id"),
-            ("type", "type"),
-            ("requestedByAgentId", "requested_by_agent_id"),
-            ("requestedByUserId", "requested_by_user_id"),
-            ("status", "status"),
-            ("payload", "payload"),
-            ("decisionNote", "decision_note"),
-            ("decidedByUserId", "decided_by_user_id"),
-        ],
+    let fields: &[&str] = match table {
+        "approvals" => APPROVAL_COLUMNS,
         "issues" => &[
-            ("id", "id"),
-            ("orgId", "org_id"),
-            ("projectId", "project_id"),
-            ("goalId", "goal_id"),
-            ("parentId", "parent_id"),
-            ("title", "title"),
-            ("description", "description"),
-            ("status", "status"),
-            ("priority", "priority"),
-            ("assigneeAgentId", "assignee_agent_id"),
-            ("assigneeUserId", "assignee_user_id"),
-            ("createdByAgentId", "created_by_agent_id"),
-            ("createdByUserId", "created_by_user_id"),
-            ("issueNumber", "issue_number"),
-            ("identifier", "identifier"),
-            ("requestDepth", "request_depth"),
-            ("billingCode", "billing_code"),
+            "id",
+            "org_id",
+            "project_id",
+            "goal_id",
+            "parent_id",
+            "title",
+            "description",
+            "status",
+            "priority",
+            "assignee_agent_id",
+            "assignee_user_id",
+            "created_by_agent_id",
+            "created_by_user_id",
+            "issue_number",
+            "identifier",
+            "request_depth",
+            "billing_code",
+            "started_at",
+            "completed_at",
+            "cancelled_at",
+            "created_at",
+            "updated_at",
         ],
-        _ => &[
-            ("id", "id"),
-            ("orgId", "org_id"),
-            ("name", "name"),
-            ("color", "color"),
-        ],
+        _ => LABEL_COLUMNS,
     };
-    let mut parts: Vec<String> = fields
-        .iter()
-        .map(|(key, col)| format!("'{key}',t.{col}"))
-        .collect();
-    let dates: &[(&str, &str)] = match table {
-        "approvals" => &[
-            ("decidedAt", "decided_at"),
-            ("createdAt", "created_at"),
-            ("updatedAt", "updated_at"),
-        ],
-        "issues" => &[
-            ("startedAt", "started_at"),
-            ("completedAt", "completed_at"),
-            ("cancelledAt", "cancelled_at"),
-            ("createdAt", "created_at"),
-            ("updatedAt", "updated_at"),
-        ],
-        _ => &[("createdAt", "created_at"), ("updatedAt", "updated_at")],
-    };
-    for (key, col) in dates {
-        parts.push(format!("'{key}',{}", timestamp(&format!("t.{col}"))));
-    }
-    format!("jsonb_build_object({})", parts.join(","))
-}
-
-fn array(rows: Vec<String>) -> String {
-    format!("[{}]", rows.join(","))
+    json_object(&columns("t", fields))
 }
 
 pub async fn read_approvals(

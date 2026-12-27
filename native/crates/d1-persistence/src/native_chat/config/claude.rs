@@ -3,7 +3,7 @@
 //! returned through this carrier.
 
 use super::resolve::{
-    ChatWorkspace, load_chat_agent, resolve_chat_workspace, resolve_cli_profile_home,
+    LocalBinding, load_chat_agent, resolve_chat_workspace, resolve_cli_profile_home,
 };
 use super::{LocalHostContext, Result, fingerprint, invalid, runtime, unsupported};
 use crate::native_chat::config::resolve_agent_env;
@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -49,10 +48,8 @@ pub(crate) async fn resolve_claude_config(
     conversation_id: &str,
     host: &LocalHostContext,
 ) -> std::result::Result<super::ResolvedCodexConfig, super::Error> {
-    let organization_id =
-        super::super::validation::canonical_uuid(organization_id, "organization id")?;
-    let conversation_id =
-        super::super::validation::canonical_uuid(conversation_id, "conversation id")?;
+    let (organization_id, conversation_id) =
+        super::resolve::chat_ids(organization_id, conversation_id)?;
     let row = load_chat_agent(tx, &organization_id, &conversation_id).await?;
 
     resolve_claude_config_for_row(tx, &organization_id, row, host).await
@@ -127,62 +124,40 @@ async fn resolve_claude_config_for_row(
     row: PgRow,
     host: &LocalHostContext,
 ) -> std::result::Result<super::ResolvedCodexConfig, super::Error> {
-    let selected_agent_id = row
-        .try_get::<Option<String>, _>("preferred_agent_id")?
-        .or(row.try_get::<Option<String>, _>("routed_agent_id")?);
-    let agent_id: String = row.try_get("agent_id")?;
-    if row.try_get::<String, _>("conversation_kind")? != "chat"
-        || row.try_get::<String, _>("conversation_status")? != "active"
-        || row.try_get::<String, _>("agent_runtime_type")? != "claude_local"
-        || matches!(
-            row.try_get::<String, _>("agent_status")?.as_str(),
-            "paused" | "terminated" | "pending_approval"
-        )
-        || selected_agent_id.as_deref() != Some(agent_id.as_str())
-    {
-        return Err(invalid("selected Claude Agent is unavailable"));
-    }
-    if host.claude_runtime().is_none() || !host.has_trusted_executable_search_path() {
+    let agent_id = super::resolve::selected_agent(
+        &row,
+        "claude_local",
+        &["paused", "terminated", "pending_approval"],
+        "selected Claude Agent is unavailable",
+    )?;
+    let Some((executable, profiles_root)) = host
+        .claude_runtime()
+        .filter(|_| host.has_trusted_executable_search_path())
+    else {
         return Err(unsupported(
             "the trusted local Claude Code installation is unavailable",
         ));
-    }
+    };
 
     let raw_config: String = row.try_get("agent_runtime_config")?;
     let config: Value = serde_json::from_str(&raw_config)
         .map_err(|_| invalid("Claude Agent runtime configuration is malformed"))?;
-    let object = config
-        .as_object()
-        .ok_or_else(|| invalid("Claude Agent configuration must be an object"))?;
-    const ALLOWED: &[&str] = &[
-        "profileId",
-        "command",
-        "model",
-        "effort",
-        "reasoningEffort",
-        "permissionMode",
-        "dangerouslySkipPermissions",
-        "maxTurnsPerRun",
-        "promptTemplate",
-        "timeoutSec",
-        "graceSec",
-        "instructionsBundleMode",
-        "instructionsRootPath",
-        "instructionsEntryFile",
-        "instructionsFilePath",
-        "env",
-        "heartbeat",
-    ];
-    if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
-        return Err(unsupported(
-            "an unrecognized Claude Agent runtime setting is present",
-        ));
-    }
+    let object = runtime::local_settings(
+        &config,
+        &[
+            "effort",
+            "reasoningEffort",
+            "permissionMode",
+            "dangerouslySkipPermissions",
+            "maxTurnsPerRun",
+            "promptTemplate",
+            "env",
+        ],
+        "Claude Agent configuration must be an object",
+        "an unrecognized Claude Agent runtime setting is present",
+    )?;
     runtime::validate_instruction_settings(object)?;
-    let profile_id =
-        runtime::bounded_runtime_string(object.get("profileId"), "Claude profileId is invalid")?
-            .unwrap_or_else(|| "default".to_owned());
-    runtime::validate_profile_id(&profile_id, 128, "Claude profileId is invalid")?;
+    let profile_id = runtime::local_profile_id(object, "Claude profileId is invalid")?;
     validate_command(object.get("command"), "claude")?;
     let timeout_sec = optional_bounded_seconds(object.get("timeoutSec"), "timeoutSec", 3600)?;
     let grace_sec = optional_bounded_nonzero_seconds(object.get("graceSec"), "graceSec", 60)?;
@@ -233,20 +208,16 @@ async fn resolve_claude_config_for_row(
     }
 
     let env = resolve_agent_env(tx, organization_id, object.get("env")).await?;
-    let env_facts: Vec<Value> = env
-        .iter()
-        .map(|(key, value)| json!({"name":key,"sha256":fingerprint::digest(value.as_bytes())}))
-        .collect();
+    let env_facts = fingerprint::env_facts(&env, fingerprint::digest);
 
-    let ChatWorkspace {
-        cwd,
-        workspace_binding_id,
-        instructions,
-        agent_home,
-        ..
-    } = resolve_chat_workspace(tx, organization_id, &row, host, &agent_id, &config, None).await?;
+    let mut workspace =
+        resolve_chat_workspace(tx, organization_id, &row, host, &agent_id, &config, None).await?;
+    let cwd = &workspace.cwd;
+    let workspace_binding_id = &workspace.workspace_binding_id;
+    let agent_home = std::mem::take(&mut workspace.agent_home);
+    let instruction_siblings = std::mem::take(&mut workspace.instructions.sibling_content);
+    let instructions = &workspace.instructions;
     let memory_dir = agent_home.join("memory");
-    let instruction_siblings = instructions.sibling_content;
     if instructions
         .entry_content
         .as_ref()
@@ -257,7 +228,6 @@ async fn resolve_claude_config_for_row(
         ));
     }
 
-    let (executable, profiles_root) = host.claude_runtime().expect("checked above");
     let home = resolve_cli_profile_home(
         profiles_root,
         host.operator_home(),
@@ -283,56 +253,37 @@ async fn resolve_claude_config_for_row(
         "instructionsRevision":instructions.revision,
         "profileConfigRevision":profile_config_revision,
     });
-    let identity = super::RuntimeBindingIdentity {
-        agent_id: agent_id.clone(),
-        runtime_type: "claude_local".into(),
-        host_id: host.host_id().to_owned(),
-        profile_id: format!("claude-local:{}:{}", agent_id, profile_id),
-        workspace_binding_id,
-        instructions_revision: instructions.revision,
-        capability_revision: fingerprint::json_revision(&revision),
-    };
-    Ok(super::ResolvedCodexConfig {
-        identity,
-        executable: executable.to_path_buf(),
-        cwd,
-        model,
-        reasoning_effort: effort,
-        plan_mode: false,
-        search_enabled: false,
-        bypass_approvals_and_sandbox: false,
-        count_subscription_usage_as_cost: false,
-        profile: super::ManagedCodexProfile {
-            id: profile_id.clone(),
+    let mut resolved = workspace.into_local(
+        host,
+        LocalBinding {
+            profile_ref: format!("claude-local:{agent_id}:{profile_id}"),
+            agent_id,
+            runtime_type: "claude_local".into(),
+            capability_revision: fingerprint::json_revision(&revision),
+            executable: executable.to_path_buf(),
+            model,
+            reasoning_effort: effort,
+            profile_id: profile_id.clone(),
             home: home.clone(),
-            native_managed: true,
         },
-        operator_home: host.operator_home().to_path_buf(),
+    );
+    resolved.claude = Some(ClaudeLocalConfig {
+        home,
+        agent_home,
+        memory_dir,
+        organization_workspace_root: None,
+        profile_id,
         executable_search_path: host.executable_search_path().to_owned(),
-        instruction_source_path: instructions.source_path,
-        instruction_entry_file: instructions.entry_file,
-        instruction_content: instructions.entry_content,
-        hermes: None,
-        pi: None,
-        opencode: None,
-        claude: Some(ClaudeLocalConfig {
-            home,
-            agent_home,
-            memory_dir,
-            organization_workspace_root: None,
-            profile_id,
-            executable_search_path: host.executable_search_path().to_owned(),
-            env,
-            profile_config_revision,
-            timeout_sec,
-            grace_sec,
-            permission_mode,
-            max_turns_per_run,
-            prompt_template,
-            instruction_siblings,
-        }),
-        cursor: None,
-    })
+        env,
+        profile_config_revision,
+        timeout_sec,
+        grace_sec,
+        permission_mode,
+        max_turns_per_run,
+        prompt_template,
+        instruction_siblings,
+    });
+    Ok(resolved)
 }
 
 impl ClaudeLocalConfig {
@@ -406,20 +357,7 @@ fn optional_bounded_seconds(
     label: &'static str,
     max: u64,
 ) -> Result<Option<u64>> {
-    match value {
-        None => Ok(None),
-        Some(Value::Number(number)) => number
-            .as_u64()
-            .filter(|value| *value <= max)
-            .map(Some)
-            .ok_or_else(|| {
-                invalid(match label {
-                    "timeoutSec" => "Claude timeoutSec is invalid",
-                    _ => "Claude runtime setting is invalid",
-                })
-            }),
-        Some(_) => Err(invalid("Claude runtime setting is invalid")),
-    }
+    runtime::cli_seconds("Claude", value, label, max, false)
 }
 
 fn optional_bounded_nonzero_seconds(
@@ -427,11 +365,7 @@ fn optional_bounded_nonzero_seconds(
     label: &'static str,
     max: u64,
 ) -> Result<Option<u64>> {
-    let seconds = optional_bounded_seconds(value, label, max)?;
-    if seconds.is_some_and(|value| value == 0) {
-        return Err(invalid("Claude graceSec must be between 1 and 60"));
-    }
-    Ok(seconds)
+    runtime::cli_seconds("Claude", value, label, max, true)
 }
 
 fn optional_bounded_turns(value: Option<&Value>) -> Result<Option<u32>> {
@@ -447,31 +381,13 @@ fn optional_bounded_turns(value: Option<&Value>) -> Result<Option<u32>> {
 }
 
 fn claude_profile_revision(home: &Path) -> Result<String> {
-    const MAX: u64 = 1024 * 1024;
-    let mut facts = Vec::new();
-    for name in [".claude/settings.json", ".claude/settings.local.json"] {
-        let path = home.join(name);
-        match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => {
-                return Err(invalid(
-                    "selected Claude profile configuration is unavailable",
-                ));
-            }
-            Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX => {
-                return Err(invalid("selected Claude profile configuration is invalid"));
-            }
-            Ok(meta) => {
-                let bytes = fs::read(&path)
-                    .map_err(|_| invalid("selected Claude profile configuration is unavailable"))?;
-                if bytes.len() as u64 != meta.len() || bytes.len() as u64 > MAX {
-                    return Err(invalid("Claude profile changed during resolution"));
-                }
-                facts.push(json!({"name":name,"sha256":fingerprint::digest(&bytes)}));
-            }
-        }
-    }
-    Ok(fingerprint::json_revision(&json!(facts)))
+    fingerprint::profile_revision(
+        home,
+        "Claude",
+        &[".claude/settings.json", ".claude/settings.local.json"],
+        fingerprint::digest,
+        "Claude profile changed during resolution",
+    )
 }
 
 #[cfg(test)]

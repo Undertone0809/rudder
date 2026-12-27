@@ -5,6 +5,7 @@ use super::{
     AgentCreateNodeOwned, AgentCreatePermissions, AgentCreateRequest,
     common::{Result, Tx, http, js_trim, uuid_like},
 };
+use crate::activity::secret_payload_key as sensitive_env_key;
 use crate::invalid_type as wrong;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
@@ -1540,27 +1541,6 @@ fn optional_nullable_string(value: Option<&Value>, path: &[&str]) -> Result<Opti
         Some(Value::String(value)) => Ok(Some(value.clone())),
         value => Err(type_error("string", value, path)),
     }
-}
-
-fn sensitive_env_key(key: &str) -> bool {
-    let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
-    [
-        "apikey",
-        "accesstoken",
-        "auth",
-        "authorization",
-        "bearer",
-        "secret",
-        "passwd",
-        "password",
-        "credential",
-        "jwt",
-        "privatekey",
-        "cookie",
-        "connectionstring",
-    ]
-    .iter()
-    .any(|needle| normalized.contains(needle))
 }
 
 fn strict_secrets_enabled() -> bool {

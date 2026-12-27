@@ -567,14 +567,7 @@ pub(super) async fn enqueue_create_bundle(
 }
 
 pub(super) fn create_feature_enabled() -> bool {
-    std::env::var("RUDDER_AGENT_CREATE_INSTRUCTIONS_DURABLE_ENABLED")
-        .ok()
-        .is_some_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            )
-        })
+    super::creation_flag_enabled("RUDDER_AGENT_CREATE_INSTRUCTIONS_DURABLE_ENABLED")
 }
 
 struct BundleLocation {

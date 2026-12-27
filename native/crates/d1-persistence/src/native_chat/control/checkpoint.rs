@@ -33,27 +33,16 @@ pub async fn record_client_checkpoint(
     }
     let hash = normalize_hash(&request.rendered_body_hash)?;
     let org = actor.organization_id();
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
-    let hint = target(
-        &mut tx,
+    let (mut tx, hint) = lock_control_target(
+        pool,
         actor,
+        org,
         &request.conversation_id,
         &request.generation_id,
     )
     .await?;
-    runtime_bindings::lock_native_chat_target_tx(&mut tx, org, &request.conversation_id).await?;
-    runtime_bindings::authorize_chat_target_run_mutation_tx(
-        &mut tx,
-        actor,
-        org,
-        &request.conversation_id,
-        &hint.agent_id,
-        &hint.run_id,
-    )
-    .await?;
+    hint.authorize_run_mutation(&mut tx, actor, org, &request.conversation_id)
+        .await?;
     let generation = sqlx::query(
         "SELECT status,attempt_epoch,control_state,runtime_terminal_at IS NOT NULL AS terminal,
            last_client_checkpoint_seq,last_client_checkpoint_hash

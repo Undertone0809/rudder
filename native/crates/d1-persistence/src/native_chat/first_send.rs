@@ -47,16 +47,15 @@ pub(super) fn issue_creation_mode(value: Option<&str>) -> Result<Option<String>>
     Ok(Some(value.to_owned()))
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct FirstSendInput<'a> {
-    pub client_mutation_id: &'a str,
-    pub preferred_agent_id: Option<&'a str>,
-    pub model_override: Option<&'a str>,
-    pub effort_override: Option<&'a str>,
-    pub issue_creation_mode: Option<&'a str>,
-    pub title: &'a str,
-    pub body: &'a str,
-    pub context_goal_id: Option<&'a str>,
+pub(super) struct FirstSendInput {
+    pub client_mutation_id: String,
+    pub preferred_agent_id: Option<String>,
+    pub model_override: Option<String>,
+    pub effort_override: Option<String>,
+    pub issue_creation_mode: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub context_goal_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,9 +114,9 @@ pub(super) async fn lookup_submission(
     pool: &PgPool,
     actor: &impl NativeChatActor,
     organization_id: &str,
-    input: &FirstSendInput<'_>,
+    input: &FirstSendInput,
 ) -> Result<Option<Value>> {
-    let client_mutation_id = input.client_mutation_id;
+    let client_mutation_id = input.client_mutation_id.as_str();
     validate_actor(actor, organization_id)?;
     let mut tx = pool.begin().await?;
     auth::preauthorize_org(&mut tx, actor, organization_id).await?;
@@ -147,19 +146,17 @@ pub(super) async fn submit(
     pool: &PgPool,
     actor: &impl NativeChatActor,
     organization_id: &str,
-    input: &FirstSendInput<'_>,
+    input: &FirstSendInput,
     host: &LocalHostContext,
 ) -> Result<Value> {
-    let FirstSendInput {
-        client_mutation_id,
-        preferred_agent_id,
-        model_override,
-        effort_override,
-        issue_creation_mode,
-        title,
-        body,
-        context_goal_id,
-    } = *input;
+    let client_mutation_id = input.client_mutation_id.as_str();
+    let preferred_agent_id = input.preferred_agent_id.as_deref();
+    let model_override = input.model_override.as_deref();
+    let effort_override = input.effort_override.as_deref();
+    let issue_creation_mode = input.issue_creation_mode.as_deref();
+    let title = input.title.as_str();
+    let body = input.body.as_str();
+    let context_goal_id = input.context_goal_id.as_deref();
     validate_actor(actor, organization_id)?;
     let mut tx = pool.begin().await?;
     // Authenticate without retaining grants while waiting for the per-owner
@@ -331,10 +328,10 @@ async fn exact_existing_receipt(
     actor: &impl NativeChatActor,
     organization_id: &str,
     conversation_id: &str,
-    input: &FirstSendInput<'_>,
+    input: &FirstSendInput,
 ) -> Result<Value> {
-    let client_mutation_id = input.client_mutation_id;
-    let body = input.body;
+    let client_mutation_id = input.client_mutation_id.as_str();
+    let body = input.body.as_str();
     let conversation = auth::lock_conversation(tx, organization_id, conversation_id).await?;
     if conversation.kind != "chat" {
         return Err(http(
@@ -846,7 +843,7 @@ fn ensure_requested_issue_mode(requested: Option<&str>, persisted: &str) -> Resu
     Ok(())
 }
 
-fn validate_initial_draft(proof: &InitialDraftProof, input: &FirstSendInput<'_>) -> Result<()> {
+fn validate_initial_draft(proof: &InitialDraftProof, input: &FirstSendInput) -> Result<()> {
     let selected_agent_id = validation::canonical_uuid(&proof.selected_agent_id, "Agent id")
         .map_err(|_| http(409, "Initial Native Chat draft proof is malformed"))?;
     if proof.version != 1
@@ -861,12 +858,15 @@ fn validate_initial_draft(proof: &InitialDraftProof, input: &FirstSendInput<'_>)
     {
         return Err(http(409, "Initial Native Chat draft proof is malformed"));
     }
-    ensure_requested_agent(input.preferred_agent_id, &selected_agent_id)?;
-    ensure_requested_issue_mode(input.issue_creation_mode, &proof.issue_creation_mode)?;
+    ensure_requested_agent(input.preferred_agent_id.as_deref(), &selected_agent_id)?;
+    ensure_requested_issue_mode(
+        input.issue_creation_mode.as_deref(),
+        &proof.issue_creation_mode,
+    )?;
     if proof.title != input.title
-        || proof.model_override.as_deref() != input.model_override
-        || proof.effort_override.as_deref() != input.effort_override
-        || proof.context_goal_id.as_deref() != input.context_goal_id
+        || proof.model_override != input.model_override
+        || proof.effort_override != input.effort_override
+        || proof.context_goal_id != input.context_goal_id
     {
         return Err(http(
             409,
@@ -874,7 +874,7 @@ fn validate_initial_draft(proof: &InitialDraftProof, input: &FirstSendInput<'_>)
         ));
     }
     let expected = first_draft_fingerprint(
-        input.body,
+        &input.body,
         &selected_agent_id,
         &proof.title,
         proof.model_override.as_deref(),

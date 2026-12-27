@@ -82,7 +82,7 @@ struct Attachment {
     is_primary: bool,
 }
 
-const PROJECT_COLORS: &[&str] = &[
+pub(crate) const PROJECT_COLORS: &[&str] = &[
     "linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)",
     "linear-gradient(135deg, #7c3aed 0%, #d946ef 100%)",
     "linear-gradient(135deg, #db2777 0%, #f97316 100%)",
@@ -852,20 +852,9 @@ async fn resolve_project_name(
 }
 
 fn normalize_project_url_key(value: &str) -> Option<String> {
-    let mut output = String::new();
-    let mut separator_pending = false;
-    for lowered in value.trim().chars().flat_map(char::to_lowercase) {
-        if lowered.is_ascii_alphanumeric() {
-            if separator_pending && !output.is_empty() {
-                output.push('-');
-            }
-            output.push(lowered);
-            separator_pending = false;
-        } else {
-            separator_pending = true;
-        }
-    }
-    (!output.is_empty()).then_some(output)
+    crate::project_creations::url_key_from_lowercase(
+        value.trim().chars().flat_map(char::to_lowercase),
+    )
 }
 
 async fn replace_resources(
@@ -889,7 +878,8 @@ async fn replace_resources(
     };
 
     for resource in patch.new_resources.as_deref().unwrap_or_default() {
-        let resource_id = create_or_reuse_resource(tx, command, resource).await?;
+        let (resource_id, _) =
+            create_or_reuse_resource(tx, &command.organization_id, resource).await?;
         attachments.push(Attachment {
             resource_id,
             role: resource
@@ -1324,11 +1314,13 @@ async fn read_existing_attachments(
         .collect()
 }
 
-async fn create_or_reuse_resource(
+/// Returns the canonical ID and whether this transaction inserted the row.
+/// Only creation of a new Project provisions a new resource ownership fence.
+pub(crate) async fn create_or_reuse_resource(
     tx: &mut transaction::Tx<'_>,
-    command: &ProjectPatchCommand,
+    organization_id: &str,
     input: &InlineResourceInput,
-) -> Result<String, StoreError> {
+) -> Result<(String, bool), StoreError> {
     let source_type = input.source_type.as_deref().unwrap_or("external");
     let locator = input.locator.trim();
     if source_type == "library"
@@ -1337,12 +1329,12 @@ async fn create_or_reuse_resource(
              WHERE org_id=$1::uuid AND source_type='library' AND locator=$2
              LIMIT 1 FOR UPDATE",
         )
-        .bind(&command.organization_id)
+        .bind(organization_id)
         .bind(locator)
         .fetch_optional(&mut **tx)
         .await?
     {
-        return Ok(existing);
+        return Ok((existing, false));
     }
     let metadata = input
         .metadata
@@ -1350,13 +1342,13 @@ async fn create_or_reuse_resource(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|_| StoreError::InvalidInput)?;
-    sqlx::query_scalar(
+    let id = sqlx::query_scalar(
         "INSERT INTO organization_resources
            (org_id, name, kind, source_type, locator, description, metadata)
          VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb)
          RETURNING id::text",
     )
-    .bind(&command.organization_id)
+    .bind(organization_id)
     .bind(input.name.trim())
     .bind(&input.kind)
     .bind(source_type)
@@ -1364,8 +1356,8 @@ async fn create_or_reuse_resource(
     .bind(normalize_nullable_text(input.description.as_deref()))
     .bind(metadata)
     .fetch_one(&mut **tx)
-    .await
-    .map_err(StoreError::from)
+    .await?;
+    Ok((id, true))
 }
 
 fn normalize_nullable_text(value: Option<&str>) -> Option<String> {

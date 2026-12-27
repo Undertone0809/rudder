@@ -536,6 +536,15 @@ pub(crate) async fn read_snapshot(pool: &PgPool) -> Result<Tx<'static>, sqlx::Er
     Ok(tx)
 }
 
+/// Bounded read-only snapshot for Native Chat and transcript projections.
+pub(crate) async fn chat_read_snapshot(pool: &PgPool) -> Result<Tx<'static>, sqlx::Error> {
+    let mut tx = read_snapshot(pool).await?;
+    sqlx::query("SET LOCAL statement_timeout = '5s'")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 pub(crate) fn invalid_timezone(zone: Option<&str>) -> bool {
     zone.is_some_and(|s| s.is_empty() || s.len() > 256 || s.chars().any(char::is_control))
 }
@@ -613,13 +622,25 @@ pub(crate) async fn lock_organization_boundary(
     tx: &mut Tx<'_>,
     metadata: &Metadata,
 ) -> Result<(), StoreError> {
-    let state = sqlx::query(
+    lock_organization_state(
+        tx,
+        metadata,
         "SELECT org_id FROM organization_mutation_state WHERE org_id=$1::uuid FOR UPDATE",
     )
-    .bind(&metadata.org)
-    .fetch_optional(&mut **tx)
     .await?;
-    if state.is_none() {
+    Ok(())
+}
+
+async fn lock_organization_state(
+    tx: &mut Tx<'_>,
+    metadata: &Metadata,
+    statement: &'static str,
+) -> Result<sqlx::postgres::PgRow, StoreError> {
+    let state = sqlx::query(statement)
+        .bind(&metadata.org)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let Some(state) = state else {
         let organization_exists = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM organizations WHERE id=$1::uuid)",
         )
@@ -631,8 +652,8 @@ pub(crate) async fn lock_organization_boundary(
         } else {
             StoreError::NotFound
         });
-    }
-    Ok(())
+    };
+    Ok(state)
 }
 
 pub(crate) async fn authorize_project_delete_caller(
@@ -702,28 +723,15 @@ async fn lock_scope_with_agent_policy(
     metadata: &Metadata,
     allow_non_ceo_agent: bool,
 ) -> Result<LockedScope, StoreError> {
-    let organization_state = sqlx::query(
+    lock_organization_state(
+        tx,
+        metadata,
         "SELECT owner, mutation_version, fence_epoch, fence_token::text AS fence_token
          FROM organization_mutation_state
          WHERE org_id=$1::uuid
          FOR UPDATE",
     )
-    .bind(&metadata.org)
-    .fetch_optional(&mut **tx)
     .await?;
-    let Some(_organization_state) = organization_state else {
-        let organization_exists = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM organizations WHERE id=$1::uuid)",
-        )
-        .bind(&metadata.org)
-        .fetch_one(&mut **tx)
-        .await?;
-        return Err(if organization_exists {
-            StoreError::NotOwned
-        } else {
-            StoreError::NotFound
-        });
-    };
     let project_id = metadata
         .project_id
         .as_deref()
@@ -750,6 +758,34 @@ async fn lock_scope_with_agent_policy(
             Some(_) => StoreError::NotOwned,
         });
     };
+    authorize_locked_scope(tx, metadata, state, allow_non_ceo_agent).await
+}
+
+pub(crate) async fn lock_branding_scope(
+    tx: &mut Tx<'_>,
+    metadata: &Metadata,
+) -> Result<LockedScope, StoreError> {
+    let state = lock_organization_state(
+        tx,
+        metadata,
+        "SELECT owner, mutation_version, fence_epoch, fence_token::text AS fence_token
+         FROM organization_branding_mutation_state
+         WHERE org_id=$1::uuid
+         FOR UPDATE",
+    )
+    .await?;
+    // Node branding writers lock this component before the organization-wide
+    // fence. Rust keeps the same component -> organization order so a handoff
+    // cannot leave a stale Node transaction able to write brandColor.
+    authorize_locked_scope(tx, metadata, state, false).await
+}
+
+async fn authorize_locked_scope(
+    tx: &mut Tx<'_>,
+    metadata: &Metadata,
+    state: sqlx::postgres::PgRow,
+    allow_non_ceo_agent: bool,
+) -> Result<LockedScope, StoreError> {
     if state.try_get::<String, _>("owner")? != "rust" {
         return Err(StoreError::NotOwned);
     }
@@ -778,80 +814,6 @@ async fn lock_scope_with_agent_policy(
         .await?
         .ok_or(StoreError::Unauthorized)?;
         if (!allow_non_ceo_agent && agent.try_get::<String, _>("role")? != "ceo")
-            || matches!(
-                agent.try_get::<String, _>("status")?.as_str(),
-                "terminated" | "pending_approval"
-            )
-        {
-            return Err(StoreError::Unauthorized);
-        }
-    } else if metadata.actor.kind != "board" {
-        return Err(StoreError::Unauthorized);
-    }
-
-    let fence_token = state.try_get::<String, _>("fence_token")?;
-    uuid(&fence_token)?;
-    Ok(LockedScope {
-        version: unsigned(state.try_get::<i64, _>("mutation_version")?)?,
-        fence_epoch: unsigned(state.try_get::<i64, _>("fence_epoch")?)?,
-        fence_token,
-    })
-}
-
-pub(crate) async fn lock_branding_scope(
-    tx: &mut Tx<'_>,
-    metadata: &Metadata,
-) -> Result<LockedScope, StoreError> {
-    let state = sqlx::query(
-        "SELECT owner, mutation_version, fence_epoch, fence_token::text AS fence_token
-         FROM organization_branding_mutation_state
-         WHERE org_id=$1::uuid
-         FOR UPDATE",
-    )
-    .bind(&metadata.org)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some(state) = state else {
-        let organization_exists = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM organizations WHERE id=$1::uuid)",
-        )
-        .bind(&metadata.org)
-        .fetch_one(&mut **tx)
-        .await?;
-        return Err(if organization_exists {
-            StoreError::NotOwned
-        } else {
-            StoreError::NotFound
-        });
-    };
-    if state.try_get::<String, _>("owner")? != "rust" {
-        return Err(StoreError::NotOwned);
-    }
-
-    // Node branding writers lock this component before the organization-wide
-    // fence. Rust keeps the same component -> organization order so a handoff
-    // cannot leave a stale Node transaction able to write brandColor.
-    let organization = sqlx::query("SELECT id FROM organizations WHERE id=$1::uuid FOR UPDATE")
-        .bind(&metadata.org)
-        .fetch_optional(&mut **tx)
-        .await?;
-    if organization.is_none() {
-        return Err(StoreError::NotFound);
-    }
-
-    if metadata.actor.kind == "ceo_agent" || metadata.actor.kind == "agent" {
-        let agent = sqlx::query(
-            "SELECT role, status
-             FROM agents
-             WHERE id=$1::uuid AND org_id=$2::uuid
-             FOR UPDATE",
-        )
-        .bind(&metadata.actor.principal_id)
-        .bind(&metadata.org)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(StoreError::Unauthorized)?;
-        if agent.try_get::<String, _>("role")? != "ceo"
             || matches!(
                 agent.try_get::<String, _>("status")?.as_str(),
                 "terminated" | "pending_approval"

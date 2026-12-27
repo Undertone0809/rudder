@@ -292,6 +292,67 @@ pub(super) fn parse_agent_config_with_profile_defaults(
     })
 }
 
+// Only settings recognized by all four adapters belong here. In particular,
+// cwd and env are provider-specific and must stay on the individual allowlists.
+pub(super) fn local_settings<'a>(
+    config: &'a Value,
+    provider_keys: &[&str],
+    object_error: &'static str,
+    unknown_error: &'static str,
+) -> Result<&'a Map<String, Value>> {
+    const COMMON: &[&str] = &[
+        "profileId",
+        "command",
+        "model",
+        "timeoutSec",
+        "graceSec",
+        "instructionsBundleMode",
+        "instructionsRootPath",
+        "instructionsEntryFile",
+        "instructionsFilePath",
+        "heartbeat",
+    ];
+    let object = config.as_object().ok_or_else(|| invalid(object_error))?;
+    if object
+        .keys()
+        .any(|key| !COMMON.contains(&key.as_str()) && !provider_keys.contains(&key.as_str()))
+    {
+        return Err(unsupported(unknown_error));
+    }
+    Ok(object)
+}
+
+pub(super) fn local_profile_id(object: &Map<String, Value>, error: &'static str) -> Result<String> {
+    let id = bounded_runtime_string(object.get("profileId"), error)?
+        .unwrap_or_else(|| "default".to_owned());
+    validate_profile_id(&id, 128, error)?;
+    Ok(id)
+}
+
+pub(super) fn cli_seconds(
+    provider: &str,
+    value: Option<&Value>,
+    label: &str,
+    max: u64,
+    nonzero: bool,
+) -> Result<Option<u64>> {
+    let Some(value) = value else { return Ok(None) };
+    let Some(seconds) = value.as_u64().filter(|v| *v <= max) else {
+        let setting = if value.is_number() && label == "timeoutSec" {
+            "timeoutSec"
+        } else {
+            "runtime setting"
+        };
+        return Err(invalid(format_args!("{provider} {setting} is invalid")));
+    };
+    if nonzero && seconds == 0 {
+        return Err(invalid(format_args!(
+            "{provider} graceSec must be between 1 and 60"
+        )));
+    }
+    Ok(Some(seconds))
+}
+
 pub(super) fn bounded_runtime_string(
     value: Option<&Value>,
     error: &'static str,

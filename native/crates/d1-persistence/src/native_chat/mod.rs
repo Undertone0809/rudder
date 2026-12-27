@@ -77,21 +77,15 @@ pub enum Request {
 /// request consumers remain exhaustive and source compatible.
 // Deliberately omit `Debug`: this request contains the user's message body.
 #[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FirstSendRequest {
-    #[serde(rename = "clientMutationId")]
     client_mutation_id: String,
-    #[serde(rename = "preferredAgentId")]
     preferred_agent_id: Option<String>,
-    #[serde(rename = "modelOverride")]
     model_override: Option<String>,
-    #[serde(rename = "effortOverride")]
     effort_override: Option<String>,
-    #[serde(rename = "issueCreationMode")]
     issue_creation_mode: Option<String>,
-    #[serde(rename = "planMode")]
     plan_mode: Option<bool>,
-    #[serde(rename = "contextLinks", default)]
+    #[serde(default)]
     context_links: Vec<FirstSendContextLink>,
     title: Option<String>,
     body: String,
@@ -104,6 +98,50 @@ pub(crate) struct FirstSendContextLink {
     entity_id: String,
 }
 
+fn checked_organization(actor: &impl NativeChatActor, organization_id: &str) -> Result<String> {
+    let organization_id = validation::canonical_uuid(organization_id, "organization id")?;
+    if actor.organization_id() != organization_id {
+        return Err(http(403, "Organization access denied"));
+    }
+    Ok(organization_id)
+}
+
+impl FirstSendRequest {
+    fn validated_input(&self) -> Result<first_send::FirstSendInput> {
+        let client_mutation_id = validation::client_mutation_id(&self.client_mutation_id)?;
+        let body = validation::body(&self.body)?;
+        let preferred_agent_id = self
+            .preferred_agent_id
+            .as_deref()
+            .map(|value| validation::canonical_uuid(value, "Agent id"))
+            .transpose()?;
+        let model_override =
+            validation::optional_override(self.model_override.as_deref(), "model")?;
+        let effort_override =
+            validation::optional_override(self.effort_override.as_deref(), "effort")?;
+        let issue_creation_mode =
+            first_send::issue_creation_mode(self.issue_creation_mode.as_deref())?;
+        if self.plan_mode == Some(true) {
+            return Err(http(
+                422,
+                "Plan mode is not supported by Native Chat first-send admission",
+            ));
+        }
+        let context_goal_id = first_send::context_goal_id(&self.context_links)?;
+        let title = first_send::title(self.title.as_deref(), &body)?;
+        Ok(first_send::FirstSendInput {
+            client_mutation_id,
+            preferred_agent_id,
+            model_override,
+            effort_override,
+            issue_creation_mode,
+            title,
+            body,
+            context_goal_id,
+        })
+    }
+}
+
 /// Execute an organization-scoped admission command. Browser principals are
 /// revalidated in D1 and remain request-scoped. This commits durable admission
 /// only; the separately configured Foundation worker owns dispatch.
@@ -114,10 +152,7 @@ pub async fn execute(
     request: &Request,
     host: &config::LocalHostContext,
 ) -> Result<Value> {
-    let organization_id = validation::canonical_uuid(organization_id, "organization id")?;
-    if actor.organization_id() != organization_id {
-        return Err(http(403, "Organization access denied"));
-    }
+    let organization_id = checked_organization(actor, organization_id)?;
 
     match request {
         Request::SubmitNativeChatTurn {
@@ -152,40 +187,8 @@ pub async fn execute_first_send(
     request: &FirstSendRequest,
     host: &config::LocalHostContext,
 ) -> Result<Value> {
-    let organization_id = validation::canonical_uuid(organization_id, "organization id")?;
-    if actor.organization_id() != organization_id {
-        return Err(http(403, "Organization access denied"));
-    }
-    let client_mutation_id = validation::client_mutation_id(&request.client_mutation_id)?;
-    let body = validation::body(&request.body)?;
-    let preferred_agent_id = request
-        .preferred_agent_id
-        .as_deref()
-        .map(|value| validation::canonical_uuid(value, "Agent id"))
-        .transpose()?;
-    let model_override = validation::optional_override(request.model_override.as_deref(), "model")?;
-    let effort_override =
-        validation::optional_override(request.effort_override.as_deref(), "effort")?;
-    let issue_creation_mode =
-        first_send::issue_creation_mode(request.issue_creation_mode.as_deref())?;
-    if request.plan_mode == Some(true) {
-        return Err(http(
-            422,
-            "Plan mode is not supported by Native Chat first-send admission",
-        ));
-    }
-    let context_goal_id = first_send::context_goal_id(&request.context_links)?;
-    let title = first_send::title(request.title.as_deref(), &body)?;
-    let input = first_send::FirstSendInput {
-        client_mutation_id: &client_mutation_id,
-        preferred_agent_id: preferred_agent_id.as_deref(),
-        model_override: model_override.as_deref(),
-        effort_override: effort_override.as_deref(),
-        issue_creation_mode: issue_creation_mode.as_deref(),
-        title: &title,
-        body: &body,
-        context_goal_id: context_goal_id.as_deref(),
-    };
+    let organization_id = checked_organization(actor, organization_id)?;
+    let input = request.validated_input()?;
     first_send::submit(pool, actor, &organization_id, &input, host).await
 }
 
@@ -198,10 +201,7 @@ pub async fn lookup_submission(
     organization_id: &str,
     request: &Request,
 ) -> Result<Option<Value>> {
-    let organization_id = validation::canonical_uuid(organization_id, "organization id")?;
-    if actor.organization_id() != organization_id {
-        return Err(http(403, "Organization access denied"));
-    }
+    let organization_id = checked_organization(actor, organization_id)?;
     match request {
         Request::SubmitNativeChatTurn {
             conversation_id,
@@ -230,40 +230,8 @@ pub async fn lookup_first_send_submission(
     organization_id: &str,
     request: &FirstSendRequest,
 ) -> Result<Option<Value>> {
-    let organization_id = validation::canonical_uuid(organization_id, "organization id")?;
-    if actor.organization_id() != organization_id {
-        return Err(http(403, "Organization access denied"));
-    }
-    let client_mutation_id = validation::client_mutation_id(&request.client_mutation_id)?;
-    let body = validation::body(&request.body)?;
-    let preferred_agent_id = request
-        .preferred_agent_id
-        .as_deref()
-        .map(|value| validation::canonical_uuid(value, "Agent id"))
-        .transpose()?;
-    let model_override = validation::optional_override(request.model_override.as_deref(), "model")?;
-    let effort_override =
-        validation::optional_override(request.effort_override.as_deref(), "effort")?;
-    let issue_creation_mode =
-        first_send::issue_creation_mode(request.issue_creation_mode.as_deref())?;
-    if request.plan_mode == Some(true) {
-        return Err(http(
-            422,
-            "Plan mode is not supported by Native Chat first-send admission",
-        ));
-    }
-    let context_goal_id = first_send::context_goal_id(&request.context_links)?;
-    let title = first_send::title(request.title.as_deref(), &body)?;
-    let input = first_send::FirstSendInput {
-        client_mutation_id: &client_mutation_id,
-        preferred_agent_id: preferred_agent_id.as_deref(),
-        model_override: model_override.as_deref(),
-        effort_override: effort_override.as_deref(),
-        issue_creation_mode: issue_creation_mode.as_deref(),
-        title: &title,
-        body: &body,
-        context_goal_id: context_goal_id.as_deref(),
-    };
+    let organization_id = checked_organization(actor, organization_id)?;
+    let input = request.validated_input()?;
     first_send::lookup_submission(pool, actor, &organization_id, &input).await
 }
 

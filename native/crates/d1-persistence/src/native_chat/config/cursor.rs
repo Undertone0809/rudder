@@ -5,7 +5,7 @@
 //! identity checkpoints remain separate Rust authorities.
 
 use super::resolve::{
-    ChatWorkspace, load_chat_agent, resolve_chat_workspace, resolve_cli_profile_home,
+    LocalBinding, load_chat_agent, resolve_chat_workspace, resolve_cli_profile_home,
 };
 use super::{LocalHostContext, Result, fingerprint, invalid, runtime, unsupported};
 use crate::native_chat::config::resolve_agent_env;
@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -48,66 +47,36 @@ pub(crate) async fn resolve_cursor_config(
     conversation_id: &str,
     host: &LocalHostContext,
 ) -> std::result::Result<super::ResolvedCodexConfig, super::Error> {
-    let organization_id =
-        super::super::validation::canonical_uuid(organization_id, "organization id")?;
-    let conversation_id =
-        super::super::validation::canonical_uuid(conversation_id, "conversation id")?;
+    let (organization_id, conversation_id) =
+        super::resolve::chat_ids(organization_id, conversation_id)?;
     let row = load_chat_agent(tx, &organization_id, &conversation_id).await?;
 
-    let selected_agent_id = row
-        .try_get::<Option<String>, _>("preferred_agent_id")?
-        .or(row.try_get::<Option<String>, _>("routed_agent_id")?);
-    let agent_id: String = row.try_get("agent_id")?;
-    if row.try_get::<String, _>("conversation_kind")? != "chat"
-        || row.try_get::<String, _>("conversation_status")? != "active"
-        || row.try_get::<String, _>("agent_runtime_type")? != "cursor"
-        || matches!(
-            row.try_get::<String, _>("agent_status")?.as_str(),
-            "terminated" | "pending_approval"
-        )
-        || selected_agent_id.as_deref() != Some(agent_id.as_str())
-    {
-        return Err(invalid("selected Cursor Agent is unavailable"));
-    }
-    if host.cursor_runtime().is_none() || !host.has_trusted_executable_search_path() {
+    let agent_id = super::resolve::selected_agent(
+        &row,
+        "cursor",
+        &["terminated", "pending_approval"],
+        "selected Cursor Agent is unavailable",
+    )?;
+    let Some((executable, profiles_root)) = host
+        .cursor_runtime()
+        .filter(|_| host.has_trusted_executable_search_path())
+    else {
         return Err(unsupported(
             "the trusted local Cursor Agent installation is unavailable",
         ));
-    }
+    };
 
     let raw_config: String = row.try_get("agent_runtime_config")?;
     let config: Value = serde_json::from_str(&raw_config)
         .map_err(|_| invalid("Cursor Agent runtime configuration is malformed"))?;
-    let object = config
-        .as_object()
-        .ok_or_else(|| invalid("Cursor Agent configuration must be an object"))?;
-    const ALLOWED: &[&str] = &[
-        "profileId",
-        "command",
-        "cwd",
-        "model",
-        "effort",
-        "reasoningEffort",
-        "mode",
-        "timeoutSec",
-        "graceSec",
-        "instructionsBundleMode",
-        "instructionsRootPath",
-        "instructionsEntryFile",
-        "instructionsFilePath",
-        "env",
-        "heartbeat",
-    ];
-    if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
-        return Err(unsupported(
-            "an unrecognized Cursor Agent runtime setting is present",
-        ));
-    }
+    let object = runtime::local_settings(
+        &config,
+        &["cwd", "effort", "reasoningEffort", "mode", "env"],
+        "Cursor Agent configuration must be an object",
+        "an unrecognized Cursor Agent runtime setting is present",
+    )?;
     runtime::validate_instruction_settings(object)?;
-    let profile_id =
-        runtime::bounded_runtime_string(object.get("profileId"), "Cursor profileId is invalid")?
-            .unwrap_or_else(|| "default".to_owned());
-    runtime::validate_profile_id(&profile_id, 128, "Cursor profileId is invalid")?;
+    let profile_id = runtime::local_profile_id(object, "Cursor profileId is invalid")?;
     validate_command(object.get("command"))?;
     let timeout_sec = optional_bounded_seconds(object.get("timeoutSec"), "timeoutSec", 3600)?;
     let grace_sec = optional_bounded_nonzero_seconds(object.get("graceSec"), "graceSec", 60)?;
@@ -146,18 +115,9 @@ pub(crate) async fn resolve_cursor_config(
     }
 
     let env = resolve_agent_env(tx, &organization_id, object.get("env")).await?;
-    let env_facts: Vec<Value> = env
-        .iter()
-        .map(|(key, value)| json!({"name":key,"sha256":fingerprint::digest(value.as_bytes())}))
-        .collect();
+    let env_facts = fingerprint::env_facts(&env, fingerprint::digest);
 
-    let ChatWorkspace {
-        cwd,
-        workspace_binding_id,
-        instructions,
-        uses_agent_workspace,
-        ..
-    } = resolve_chat_workspace(
+    let workspace = resolve_chat_workspace(
         tx,
         &organization_id,
         &row,
@@ -167,6 +127,9 @@ pub(crate) async fn resolve_cursor_config(
         object.get("cwd").and_then(Value::as_str).map(Path::new),
     )
     .await?;
+    let cwd = &workspace.cwd;
+    let workspace_binding_id = &workspace.workspace_binding_id;
+    let instructions = &workspace.instructions;
     if instructions
         .entry_content
         .as_ref()
@@ -177,7 +140,8 @@ pub(crate) async fn resolve_cursor_config(
         ));
     }
     let managed_instruction_workspace =
-        rudder_cursor_acp_adapter::MANAGED_INSTRUCTION_RULES_SUPPORTED && uses_agent_workspace;
+        rudder_cursor_acp_adapter::MANAGED_INSTRUCTION_RULES_SUPPORTED
+            && workspace.uses_agent_workspace;
     if instructions
         .entry_content
         .as_ref()
@@ -189,7 +153,6 @@ pub(crate) async fn resolve_cursor_config(
         ));
     }
 
-    let (_executable, profiles_root) = host.cursor_runtime().expect("checked above");
     let home = resolve_cli_profile_home(
         profiles_root,
         host.operator_home(),
@@ -214,60 +177,38 @@ pub(crate) async fn resolve_cursor_config(
         "instructionsRevision":instructions.revision,
         "profileConfigRevision":profile_config_revision,
     });
-    let identity = super::RuntimeBindingIdentity {
-        agent_id: agent_id.clone(),
-        runtime_type: "cursor".into(),
-        host_id: host.host_id().to_owned(),
-        profile_id: format!("cursor-local:{}:{}", agent_id, profile_id),
-        workspace_binding_id,
-        instructions_revision: instructions.revision.clone(),
-        capability_revision: fingerprint::json_revision(&revision),
-    };
-    Ok(super::ResolvedCodexConfig {
-        identity,
-        executable: host
-            .cursor_runtime()
-            .expect("checked above")
-            .0
-            .to_path_buf(),
-        cwd,
-        model: model.clone(),
-        reasoning_effort: effort,
-        plan_mode: mode.as_deref() == Some("plan"),
-        search_enabled: false,
-        bypass_approvals_and_sandbox: false,
-        count_subscription_usage_as_cost: false,
-        profile: super::ManagedCodexProfile {
-            id: profile_id.clone(),
-            home: home.clone(),
-            native_managed: true,
-        },
-        operator_home: host.operator_home().to_path_buf(),
-        executable_search_path: host.executable_search_path().to_owned(),
-        instruction_source_path: instructions.source_path,
-        instruction_entry_file: instructions.entry_file,
-        instruction_content: instructions.entry_content,
-        hermes: None,
-        pi: None,
-        opencode: None,
-        claude: None,
-        cursor: Some(CursorLocalConfig {
-            home,
-            profile_id,
-            executable_search_path: host.executable_search_path().to_owned(),
+    let mut resolved = workspace.into_local(
+        host,
+        LocalBinding {
+            profile_ref: format!("cursor-local:{agent_id}:{profile_id}"),
+            agent_id: agent_id.clone(),
+            runtime_type: "cursor".into(),
+            capability_revision: fingerprint::json_revision(&revision),
+            executable: executable.to_path_buf(),
             model: model.clone(),
-            cli_model,
-            mode: mode.clone(),
-            env_revision: fingerprint::json_revision(&json!(env_facts)),
-            env,
-            profile_config_revision,
-            timeout_sec,
-            grace_sec,
-            managed_instruction_workspace,
-            instruction_agent_id: agent_id,
-            instruction_revision: instructions.revision,
-        }),
-    })
+            reasoning_effort: effort,
+            profile_id: profile_id.clone(),
+            home: home.clone(),
+        },
+    );
+    resolved.plan_mode = mode.as_deref() == Some("plan");
+    resolved.cursor = Some(CursorLocalConfig {
+        home,
+        profile_id,
+        executable_search_path: host.executable_search_path().to_owned(),
+        model,
+        cli_model,
+        mode,
+        env_revision: fingerprint::json_revision(&Value::Array(env_facts)),
+        env,
+        profile_config_revision,
+        timeout_sec,
+        grace_sec,
+        managed_instruction_workspace,
+        instruction_agent_id: agent_id,
+        instruction_revision: resolved.identity.instructions_revision.clone(),
+    });
+    Ok(resolved)
 }
 
 impl CursorLocalConfig {
@@ -293,20 +234,7 @@ fn optional_bounded_seconds(
     label: &'static str,
     max: u64,
 ) -> Result<Option<u64>> {
-    match value {
-        None => Ok(None),
-        Some(Value::Number(number)) => number
-            .as_u64()
-            .filter(|value| *value <= max)
-            .map(Some)
-            .ok_or_else(|| {
-                invalid(match label {
-                    "timeoutSec" => "Cursor timeoutSec is invalid",
-                    _ => "Cursor runtime setting is invalid",
-                })
-            }),
-        Some(_) => Err(invalid("Cursor runtime setting is invalid")),
-    }
+    runtime::cli_seconds("Cursor", value, label, max, false)
 }
 
 fn optional_bounded_nonzero_seconds(
@@ -314,11 +242,7 @@ fn optional_bounded_nonzero_seconds(
     label: &'static str,
     max: u64,
 ) -> Result<Option<u64>> {
-    let seconds = optional_bounded_seconds(value, label, max)?;
-    if seconds.is_some_and(|value| value == 0) {
-        return Err(invalid("Cursor graceSec must be between 1 and 60"));
-    }
-    Ok(seconds)
+    runtime::cli_seconds("Cursor", value, label, max, true)
 }
 
 fn validate_model(value: &str) -> Result<()> {
@@ -458,28 +382,13 @@ fn validate_mode(value: &str) -> Result<()> {
 }
 
 fn cursor_profile_revision(home: &Path) -> Result<String> {
-    const MAX: u64 = 1024 * 1024;
-    let path = home.join(".cursor/settings.json");
-    let facts = match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(_) => {
-            return Err(invalid(
-                "selected Cursor profile configuration is unavailable",
-            ));
-        }
-        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX => {
-            return Err(invalid("selected Cursor profile configuration is invalid"));
-        }
-        Ok(meta) => {
-            let bytes = fs::read(&path)
-                .map_err(|_| invalid("selected Cursor profile configuration is unavailable"))?;
-            if bytes.len() as u64 != meta.len() || bytes.len() as u64 > MAX {
-                return Err(invalid("Cursor profile changed during resolution"));
-            }
-            vec![json!({"name":".cursor/settings.json","sha256":fingerprint::digest(&bytes)})]
-        }
-    };
-    Ok(fingerprint::json_revision(&json!(facts)))
+    fingerprint::profile_revision(
+        home,
+        "Cursor",
+        &[".cursor/settings.json"],
+        fingerprint::digest,
+        "Cursor profile changed during resolution",
+    )
 }
 
 #[cfg(test)]

@@ -1,4 +1,8 @@
-use crate::{CommittedMutation, StoreError, project_patches::Patch, transaction};
+use crate::{
+    CommittedMutation, StoreError,
+    project_patches::{PROJECT_COLORS as COLORS, Patch},
+    transaction,
+};
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::{collections::HashSet, future::Future, pin::Pin};
@@ -298,27 +302,6 @@ pub(crate) async fn apply(
     transaction::persist_project_create(tx, metadata, response, details).await
 }
 
-const COLORS: &[&str] = &[
-    "linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)",
-    "linear-gradient(135deg, #7c3aed 0%, #d946ef 100%)",
-    "linear-gradient(135deg, #db2777 0%, #f97316 100%)",
-    "linear-gradient(135deg, #ef4444 0%, #f59e0b 100%)",
-    "linear-gradient(135deg, #f97316 0%, #facc15 100%)",
-    "linear-gradient(135deg, #10b981 0%, #84cc16 100%)",
-    "linear-gradient(135deg, #059669 0%, #14b8a6 100%)",
-    "linear-gradient(135deg, #0d9488 0%, #06b6d4 100%)",
-    "linear-gradient(135deg, #0284c7 0%, #2563eb 100%)",
-    "linear-gradient(135deg, #2563eb 0%, #4f46e5 100%)",
-    "linear-gradient(135deg, #f43f5e 0%, #ec4899 100%)",
-    "linear-gradient(135deg, #be123c 0%, #7c2d12 100%)",
-    "linear-gradient(135deg, #a16207 0%, #ca8a04 100%)",
-    "linear-gradient(135deg, #16a34a 0%, #0f766e 100%)",
-    "linear-gradient(135deg, #0891b2 0%, #4338ca 100%)",
-    "linear-gradient(135deg, #6d28d9 0%, #be185d 100%)",
-    "linear-gradient(135deg, #475569 0%, #0f766e 100%)",
-    "linear-gradient(135deg, #334155 0%, #7c3aed 100%)",
-];
-
 fn default_color(colors: &[Option<String>]) -> &'static str {
     COLORS
         .iter()
@@ -328,9 +311,14 @@ fn default_color(colors: &[Option<String>]) -> &'static str {
 }
 
 pub(crate) fn normalize_key(name: &str) -> Option<String> {
+    url_key_from_lowercase(name.trim().to_lowercase().chars())
+}
+
+// Callers retain their wire-specific trimming and Unicode case conversion.
+pub(crate) fn url_key_from_lowercase(chars: impl Iterator<Item = char>) -> Option<String> {
     let mut key = String::new();
     let mut separator = false;
-    for ch in name.trim().to_lowercase().chars() {
+    for ch in chars {
         if ch.is_ascii_alphanumeric() {
             if separator && !key.is_empty() {
                 key.push('-');
@@ -377,30 +365,11 @@ async fn create_resources(
 ) -> Result<(), StoreError> {
     let mut attachments = patch.resource_attachments.clone().unwrap_or_default();
     for resource in patch.new_resources.as_deref().unwrap_or_default() {
-        let source = resource.source_type.as_deref().unwrap_or("external");
-        let locator = resource.locator.trim();
-        let existing = if source == "library" {
-            sqlx::query_scalar::<_, String>("SELECT id::text FROM organization_resources WHERE org_id=$1::uuid AND source_type='library' AND locator=$2 LIMIT 1 FOR UPDATE")
-                .bind(org).bind(locator).fetch_optional(&mut **tx).await?
-        } else {
-            None
-        };
-        let id = if let Some(id) = existing {
-            id
-        } else {
-            let metadata = resource
-                .metadata
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()
-                .map_err(|_| StoreError::InvalidInput)?;
-            let id: String = sqlx::query_scalar("INSERT INTO organization_resources (org_id, name, kind, source_type, locator, description, metadata) VALUES ($1::uuid,$2,$3,$4,$5,$6,$7::jsonb) RETURNING id::text")
-                .bind(org).bind(resource.name.trim()).bind(&resource.kind).bind(source).bind(locator)
-                .bind(nullable_text(resource.description.as_deref())).bind(metadata).fetch_one(&mut **tx).await?
-            ;
+        let (id, inserted) =
+            crate::project_patches::create_or_reuse_resource(tx, org, resource).await?;
+        if inserted {
             crate::organization_resources::provision_new_resource_state(tx, org, &id).await?;
-            id
-        };
+        }
         attachments.push(crate::project_patches::ResourceAttachmentInput {
             resource_id: id,
             role: resource.role.clone(),
@@ -442,20 +411,7 @@ async fn create_resources(
 fn camel_row(raw: &str) -> Result<Value, StoreError> {
     let source: serde_json::Map<String, Value> =
         serde_json::from_str(raw).map_err(|_| StoreError::InvalidReceipt)?;
-    let mut result = serde_json::Map::new();
-    for (key, value) in source {
-        let mut parts = key.split('_');
-        let mut camel = parts.next().unwrap_or_default().to_owned();
-        for part in parts {
-            let mut chars = part.chars();
-            if let Some(first) = chars.next() {
-                camel.extend(first.to_uppercase());
-            }
-            camel.extend(chars);
-        }
-        result.insert(camel, value);
-    }
-    Ok(Value::Object(result))
+    Ok(crate::row_projection::camel_row(source))
 }
 
 async fn project_response(

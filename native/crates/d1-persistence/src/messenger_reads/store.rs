@@ -60,18 +60,7 @@ pub(super) fn camel(value: Value) -> Value {
                 if key.starts_with('_') {
                     return (key, value);
                 }
-                let mut out = String::new();
-                let mut upper = false;
-                for ch in key.chars() {
-                    if ch == '_' {
-                        upper = true
-                    } else if upper {
-                        out.extend(ch.to_uppercase());
-                        upper = false
-                    } else {
-                        out.push(ch)
-                    }
-                }
+                let out = crate::row_projection::camel(&key);
                 (out, value)
             })
             .collect(),

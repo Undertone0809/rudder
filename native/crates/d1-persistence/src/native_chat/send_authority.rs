@@ -37,8 +37,7 @@ pub async fn classify_existing_send(
     let conversation_id = validation::canonical_uuid(conversation_id, "conversation id")?;
     validate_actor_org(actor, &organization_id)?;
 
-    let mut tx = pool.begin().await?;
-    prepare_read(&mut tx).await?;
+    let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
     auth::preauthorize_org(&mut tx, actor, &organization_id).await?;
     let conversation = sqlx::query(
         "SELECT conversation_kind,preferred_agent_id::text AS preferred_agent_id,
@@ -103,8 +102,7 @@ pub async fn classify_first_send(
         return Err(http(403, "First Chat messages require a user actor"));
     }
 
-    let mut tx = pool.begin().await?;
-    prepare_read(&mut tx).await?;
+    let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
     auth::preauthorize_org(&mut tx, actor, &organization_id).await?;
 
     if let Some(client_mutation_id) = client_mutation_id
@@ -155,16 +153,6 @@ pub async fn classify_first_send(
     let authority = classify_runtime(&runtime)?;
     tx.commit().await?;
     Ok(authority)
-}
-
-async fn prepare_read(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut **tx)
-        .await?;
-    sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
 }
 
 fn validate_actor_org(actor: &impl NativeChatActor, organization_id: &str) -> Result<()> {

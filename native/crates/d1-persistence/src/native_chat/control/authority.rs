@@ -41,13 +41,7 @@ pub async fn read_control_state(
 ) -> Result<ControlState> {
     validate_ids(actor, &request.conversation_id, &request.generation_id)?;
     let org = actor.organization_id();
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = crate::transaction::chat_read_snapshot(pool).await?;
     auth::preauthorize_org(&mut tx, actor, org).await?;
     let row = sqlx::query(
         "SELECT g.execution_authority,g.attempt_epoch,g.control_version,
