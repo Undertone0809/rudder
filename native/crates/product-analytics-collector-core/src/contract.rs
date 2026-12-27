@@ -470,7 +470,7 @@ fn is_uuid_like(value: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
-        && matches!(bytes[14], b'1' | b'2' | b'3' | b'4' | b'5')
+        && matches!(bytes[14], b'1'..=b'5')
         && matches!(bytes[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
 }
 
