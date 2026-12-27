@@ -287,25 +287,16 @@ impl<'a> NativeTurnAuthority<'a> {
             ),
             _ => return Err(conflict("Unsupported native terminal provider")),
         };
-        if let Err(error) = self.advance(record) {
-            // Stop can win the D1 lock between the read above and the first
-            // terminal write. Re-read that exact fence before reporting a
-            // persistence error; never advance the normal checkpoint under
-            // Stop.
-            self.refresh_stop(false)?;
-            return if self.stop.is_some() {
-                Ok(())
-            } else {
-                Err(error)
-            };
-        }
-        if let Err(error) = self.advance(observe) {
-            self.refresh_stop(false)?;
-            return if self.stop.is_some() {
-                Ok(())
-            } else {
-                Err(error)
-            };
+        for transition in [record, observe] {
+            if let Err(error) = self.advance(transition) {
+                // Stop can win the D1 lock before either terminal write.
+                // Re-read this fence before reporting a persistence error.
+                self.refresh_stop(false)?;
+                if self.stop.is_none() {
+                    return Err(error);
+                }
+                break;
+            }
         }
         Ok(())
     }
@@ -340,42 +331,31 @@ impl<'a> NativeTurnAuthority<'a> {
 
         let now = Instant::now();
         if force_renewal || now.saturating_duration_since(self.renewed) >= Duration::from_secs(10) {
-            if let Some(stop) = self.stop.clone() {
-                self.wait_until(
-                    operation_deadline,
-                    execution::renew_stopping_lease(self.pool, self.actor, self.fence, &stop),
-                )?;
-                self.renewed = Instant::now();
-            } else {
+            if self.stop.is_none() {
                 match self.wait_until(
                     operation_deadline,
                     execution::renew_lease(self.pool, self.actor, self.fence),
                 ) {
-                    Ok(_) => self.renewed = Instant::now(),
-                    Err(error) if matches!(&error, runtime_bindings::Error::Http(409, _)) => {
+                    Ok(_) => {}
+                    Err(error @ runtime_bindings::Error::Http(409, _)) => {
                         // Stop may win after the first read but before the
-                        // normal renewal lock. Re-read that exact fence and
-                        // switch to the stopping lease only when it exists.
+                        // normal renewal lock. Switch only for this fence.
                         self.observe_stop_until(operation_deadline)?;
                         if self.stop.is_none() {
                             return Err(error);
                         }
                         self.bind_stop_connection_until(operation_deadline)?;
-                        let stop = self
-                            .stop
-                            .clone()
-                            .ok_or_else(|| conflict("Native Stop fence is missing"))?;
-                        self.wait_until(
-                            operation_deadline,
-                            execution::renew_stopping_lease(
-                                self.pool, self.actor, self.fence, &stop,
-                            ),
-                        )?;
-                        self.renewed = Instant::now();
                     }
                     Err(error) => return Err(error),
                 }
             }
+            if let Some(stop) = self.stop.as_ref() {
+                self.wait_until(
+                    operation_deadline,
+                    execution::renew_stopping_lease(self.pool, self.actor, self.fence, stop),
+                )?;
+            }
+            self.renewed = Instant::now();
         }
         let Some(stop) = self.stop.as_ref() else {
             return Ok(None);

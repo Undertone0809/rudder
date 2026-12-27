@@ -6,13 +6,14 @@
 //! tools. Some mapped endpoints still have their existing Node backend owner.
 
 use super::issue_transport_budget::{
-    BudgetFailure, FailureOutcome, IssueTransportBudget, ReserveOutcome, TransportSurface,
+    BudgetFailure, IssueTransportBudget, ReserveOutcome, TransportSurface,
 };
 use super::skill_cli;
-use super::{CliError, api_response_error, build_request_url, redact_json, request_timeout};
-use reqwest::blocking::{Client, Response};
+use super::{
+    CliError, api_client, api_response_error, bearer_header, build_request_url, read_bounded,
+    redact_json, transport_error,
+};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};
-use reqwest::redirect::Policy;
 use rudder_agent_contract_core::contract;
 use rudder_agent_request_planner::{
     CLI_FALLBACK_MCP_CAPABILITY_IDS, DirectRequest, HttpMethod, ManagedRuntimeIdentity, PlanError,
@@ -145,115 +146,82 @@ fn detect_stdio_mode(probe: &[u8]) -> Option<StdioMode> {
 }
 
 fn handle_message(message: &Value, environment: &BTreeMap<String, String>) -> Option<Value> {
-    let request = message.as_object();
-    let id = request.and_then(|value| value.get("id")).cloned();
-    let notification = id.is_none();
-    let Some(object) = request else {
+    let id = message.get("id");
+    let response_id = id.cloned().unwrap_or(Value::Null);
+    let (Some("2.0"), Some(method)) = (message["jsonrpc"].as_str(), message["method"].as_str())
+    else {
         return Some(rpc_error(
-            Value::Null,
+            response_id,
             -32600,
             "Invalid JSON-RPC request",
             None,
         ));
     };
-    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Some(rpc_error(
-            id.unwrap_or(Value::Null),
-            -32600,
-            "Invalid JSON-RPC request",
-            None,
-        ));
-    }
-    let Some(method) = object.get("method").and_then(Value::as_str) else {
-        return Some(rpc_error(
-            id.unwrap_or(Value::Null),
-            -32600,
-            "Invalid JSON-RPC request",
-            None,
-        ));
-    };
-    let params = object.get("params").cloned().unwrap_or_else(|| json!({}));
-    let response_id = id.unwrap_or(Value::Null);
-
-    if rudder_cli_mcp_contract_core::has_conflicting_protocol_versions(&params) {
-        return if notification {
-            None
-        } else {
-            Some(rpc_error(
+    let empty = json!({});
+    let params = message.get("params").unwrap_or(&empty);
+    if rudder_cli_mcp_contract_core::has_conflicting_protocol_versions(params) {
+        return id.map(|_| {
+            rpc_error(
                 response_id,
                 -32602,
                 "Conflicting MCP protocol versions",
                 None,
-            ))
-        };
+            )
+        });
     }
-    let requested_version = protocol_version_from_params(&params);
-    let modern_request = has_modern_envelope(&params);
-    if requested_version.as_deref() == Some(RUDDER_MCP_MODERN_PROTOCOL_VERSION)
-        && method != "server/discover"
-        && !modern_request
+    let modern = has_modern_envelope(params);
+    if method != "server/discover"
+        && !modern
+        && protocol_version_from_params(params).as_deref()
+            == Some(RUDDER_MCP_MODERN_PROTOCOL_VERSION)
     {
-        return if notification {
-            None
-        } else {
-            Some(rpc_error(
-                response_id,
-                -32602,
-                "Invalid _meta envelope for protocol revision 2026-07-28",
-                Some(json!({"required":[PROTOCOL_VERSION_META_KEY, CLIENT_CAPABILITIES_META_KEY]})),
-            ))
-        };
+        return id.map(|_| invalid_modern_envelope(response_id));
     }
 
-    match method {
-        "notifications/initialized" => {
-            if notification {
-                None
-            } else {
-                Some(rpc_result(response_id, json!({})))
-            }
+    let mut result = match method {
+        "notifications/initialized" => return id.map(|_| rpc_result(response_id, json!({}))),
+        "initialize" => return Some(initialize(response_id, params)),
+        "server/discover" => return Some(discover(response_id, params)),
+        "tools/list" if modern && params["cursor"].is_string() => {
+            return Some(rpc_error(
+                response_id,
+                -32602,
+                "Invalid tools/list cursor",
+                None,
+            ));
         }
-        "initialize" => Some(initialize(response_id, &params)),
-        "server/discover" => Some(discover(response_id, &params)),
-        "tools/list" => {
-            if modern_request && params.get("cursor").and_then(Value::as_str).is_some() {
-                return Some(rpc_error(
+        "tools/list" => json!({"tools": tool_manifest()}),
+        "ping" => json!({}),
+        "tools/call" => call_tool(params, environment),
+        _ => {
+            return id.map(|_| {
+                rpc_error(
                     response_id,
-                    -32602,
-                    "Invalid tools/list cursor",
+                    -32601,
+                    &format!("Unsupported JSON-RPC method: {method}"),
                     None,
-                ));
-            }
-            let mut result = json!({"tools": tool_manifest()});
-            if modern_request {
-                decorate_modern_result(&mut result, true);
-            }
-            Some(rpc_result(response_id, result))
+                )
+            });
         }
-        "ping" => {
-            let mut result = json!({});
-            if modern_request {
-                decorate_modern_result(&mut result, false);
-            }
-            Some(rpc_result(response_id, result))
-        }
-        "tools/call" => {
-            let tool_result = call_tool(&params, environment);
-            let mut result = tool_result;
-            if modern_request {
-                decorate_modern_result(&mut result, false);
-            }
-            let response = rpc_result(response_id, result);
-            Some(bound_response(response))
-        }
-        _ if notification => None,
-        _ => Some(rpc_error(
-            response_id,
-            -32601,
-            &format!("Unsupported JSON-RPC method: {method}"),
-            None,
-        )),
+    };
+    if modern {
+        decorate_modern_result(&mut result, method == "tools/list");
     }
+    let response = rpc_result(response_id, result);
+    Some(if method == "tools/call" {
+        bound_response(response)
+    } else {
+        response
+    })
+}
+
+fn invalid_modern_envelope(id: Value) -> Value {
+    rpc_error(
+        id,
+        -32602,
+        "Invalid _meta envelope for protocol revision 2026-07-28",
+        Some(json!({"required":[PROTOCOL_VERSION_META_KEY, CLIENT_CAPABILITIES_META_KEY]})),
+    )
 }
 
 fn initialize(id: Value, params: &Value) -> Value {
@@ -293,37 +261,24 @@ fn initialize(id: Value, params: &Value) -> Value {
 }
 
 fn discover(id: Value, params: &Value) -> Value {
-    let requested = protocol_version_from_params(params);
-    if requested
-        .as_deref()
-        .is_some_and(|version| version != RUDDER_MCP_MODERN_PROTOCOL_VERSION)
+    if let Some(requested) = protocol_version_from_params(params)
+        && requested != RUDDER_MCP_MODERN_PROTOCOL_VERSION
     {
         return rpc_error(
             id,
             -32022,
-            &format!(
-                "Unsupported protocol version: {}",
-                requested.as_deref().unwrap_or_default()
-            ),
+            &format!("Unsupported protocol version: {requested}"),
             Some(json!({"supported":[RUDDER_MCP_MODERN_PROTOCOL_VERSION]})),
         );
     }
     if !has_modern_envelope(params) {
-        return rpc_error(
-            id,
-            -32602,
-            "Invalid _meta envelope for protocol revision 2026-07-28",
-            Some(json!({"required":[PROTOCOL_VERSION_META_KEY, CLIENT_CAPABILITIES_META_KEY]})),
-        );
+        return invalid_modern_envelope(id);
     }
     let mut result = json!({
         "supportedVersions": [RUDDER_MCP_MODERN_PROTOCOL_VERSION],
         "capabilities": {"tools": {"listChanged": false}},
-        "resultType": "complete",
-        "ttlMs": 300_000,
-        "cacheScope": "public",
     });
-    result["_meta"] = json!({"io.modelcontextprotocol/serverInfo": server_info()});
+    decorate_modern_result(&mut result, true);
     rpc_result(id, result)
 }
 
@@ -409,20 +364,20 @@ fn call_tool(params: &Value, environment: &BTreeMap<String, String>) -> Value {
         object.insert("directory".into(), Value::String(default_path));
     }
     let runtime = ManagedRuntimeIdentity {
-        organization_id: env_value(environment, "RUDDER_ORG_ID"),
-        agent_id: env_value(environment, "RUDDER_AGENT_ID"),
-        run_id: env_value(environment, "RUDDER_RUN_ID"),
+        organization_id: super::env_value(environment, "RUDDER_ORG_ID").map(str::to_owned),
+        agent_id: super::env_value(environment, "RUDDER_AGENT_ID").map(str::to_owned),
+        run_id: super::env_value(environment, "RUDDER_RUN_ID").map(str::to_owned),
         browser_enabled: false,
     };
-    let (mut requests, is_cli_fallback) = match plan_request(
-        &capability_id,
-        arguments.clone(),
-        &runtime,
-    ) {
-        Ok(PlanOutcome::Direct(request)) => (vec![request], false),
+    let result = match plan_request(&capability_id, arguments.clone(), &runtime) {
+        Ok(PlanOutcome::Direct(request)) => execute_direct_request(&request, environment),
         Ok(PlanOutcome::NotDirectCapability) => {
-            match plan_cli_fallback_request(&capability_id, arguments.clone(), &runtime) {
-                Ok(Some(requests)) => (requests, true),
+            let mut requests = match plan_cli_fallback_request(
+                &capability_id,
+                arguments.clone(),
+                &runtime,
+            ) {
+                Ok(Some(requests)) => requests,
                 Ok(None) => {
                     return tool_error(
                         "rudder_mcp_tool_not_available",
@@ -431,37 +386,25 @@ fn call_tool(params: &Value, environment: &BTreeMap<String, String>) -> Value {
                     );
                 }
                 Err(error) => return plan_error(error),
+            };
+            if let Err(error) =
+                normalize_cli_fallback_requests(&capability_id, &arguments, &mut requests)
+            {
+                return cli_error_result(error);
+            }
+            match capability_id.as_str() {
+                "agent.skills.create" => {
+                    execute_agent_skill_create(&requests, &arguments, &runtime, environment)
+                }
+                "library.file.put" => execute_library_file_put(&requests, &arguments, environment),
+                _ => execute_requests(&requests, environment)
+                    .map(|values| project_cli_fallback_output(&capability_id, &arguments, values)),
             }
         }
         Err(error) => return plan_error(error),
     };
-    if is_cli_fallback
-        && let Err(error) =
-            normalize_cli_fallback_requests(&capability_id, &arguments, &mut requests)
-    {
-        return cli_error_result(error);
-    }
-    if is_cli_fallback && capability_id == "agent.skills.create" {
-        return match execute_agent_skill_create(&requests, &arguments, &runtime, environment) {
-            Ok(value) => success_tool_result(shorten_cli_output(value)),
-            Err(error) => cli_error_result(error),
-        };
-    }
-    if is_cli_fallback && capability_id == "library.file.put" {
-        return match execute_library_file_put(&requests, &arguments, environment) {
-            Ok(value) => success_tool_result(shorten_cli_output(value)),
-            Err(error) => cli_error_result(error),
-        };
-    }
-    match execute_requests(&requests, environment) {
-        Ok(values) => {
-            let value = if is_cli_fallback {
-                project_cli_fallback_output(&capability_id, &arguments, values)
-            } else {
-                values.into_iter().next().unwrap_or_else(|| json!({}))
-            };
-            success_tool_result(shorten_cli_output(value))
-        }
+    match result {
+        Ok(value) => success_tool_result(shorten_cli_output(value)),
         Err(error) => cli_error_result(error),
     }
 }
@@ -519,46 +462,27 @@ fn capability_id_for_tool(name: &str) -> Option<String> {
 
 fn agent_capabilities_manifest() -> Value {
     let all = contract();
-    let capabilities = all["capabilities"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|entry| entry["cli"]["contract"].as_str() == Some("agent-v1"))
-        .map(cli_manifest_entry)
-        .collect::<Vec<_>>();
-    let tools = all["capabilities"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|entry| {
-            entry["cli"]["contract"].as_str() == Some("agent-v1")
-                && entry["cli"]["category"].as_str() != Some("browser")
-                && entry["mcp"].is_object()
-        })
-        .map(|entry| {
-            let cli = &entry["cli"];
-            let descriptor = &entry["mcp"];
-            json!({
-                "id": cli["id"],
-                "command": cli["command"],
-                "category": cli["category"],
-                "description": cli["description"],
-                "mutating": cli["mutating"],
-                "contract": cli["contract"],
-                "requiresOrgId": cli["requiresOrgId"],
-                "requiresAgentId": cli["requiresAgentId"],
-                "requiresRunId": cli["requiresRunId"],
-                "attachesRunIdWhenAvailable": cli["attachesRunIdWhenAvailable"],
-                "agentV1": true,
-                "capabilityId": cli["id"],
-                "name": descriptor["name"],
-                "inputSchema": descriptor["inputSchema"],
-                "semanticDescription": descriptor["description"],
-                "annotations": descriptor["annotations"],
-                "outputMode": "json",
-            })
-        })
-        .collect::<Vec<_>>();
+    let mut capabilities = Vec::new();
+    let mut tools = Vec::new();
+    for entry in all["capabilities"].as_array().into_iter().flatten() {
+        let cli = &entry["cli"];
+        if cli["contract"] != "agent-v1" {
+            continue;
+        }
+        let capability = cli_manifest_entry(entry);
+        let descriptor = &entry["mcp"];
+        if cli["category"] != "browser" && descriptor.is_object() {
+            let mut tool = capability.clone();
+            tool["capabilityId"] = cli["id"].clone();
+            tool["name"] = descriptor["name"].clone();
+            tool["inputSchema"] = descriptor["inputSchema"].clone();
+            tool["semanticDescription"] = descriptor["description"].clone();
+            tool["annotations"] = descriptor["annotations"].clone();
+            tool["outputMode"] = json!("json");
+            tools.push(tool);
+        }
+        capabilities.push(capability);
+    }
     json!({
         "schema": "rudder.agent-capabilities/v1",
         "contract": "agent-v1",
@@ -627,8 +551,9 @@ fn execute_requests(
     })
 }
 
-fn project_cli_fallback_output(id: &str, arguments: &Value, mut values: Vec<Value>) -> Value {
-    let first = values.first().cloned().unwrap_or(Value::Null);
+fn project_cli_fallback_output(id: &str, arguments: &Value, values: Vec<Value>) -> Value {
+    let mut values = values.into_iter();
+    let first = values.next().unwrap_or(Value::Null);
     match id {
         "automation.triggers.list" => first
             .get("triggers")
@@ -641,10 +566,10 @@ fn project_cli_fallback_output(id: &str, arguments: &Value, mut values: Vec<Valu
         }),
         "automation.list" => filter_automation_rows(first, arguments),
         "library.file.ref" | "library.file.link" => json!({
-            "filePath": first.get("filePath").cloned().unwrap_or(Value::Null),
-            "libraryEntryId": first.get("libraryEntryId").cloned().unwrap_or(Value::Null),
-            "mentionHref": first.get("mentionHref").cloned().unwrap_or(Value::Null),
-            "markdownLink": first.get("markdownLink").cloned().unwrap_or(Value::Null),
+            "filePath": first["filePath"],
+            "libraryEntryId": first["libraryEntryId"],
+            "mentionHref": first["mentionHref"],
+            "markdownLink": first["markdownLink"],
         }),
         "skill.search" => {
             let rows = first.as_array().cloned().unwrap_or_default();
@@ -658,20 +583,18 @@ fn project_cli_fallback_output(id: &str, arguments: &Value, mut values: Vec<Valu
             first,
             value_string_any(arguments, &["query"]).unwrap_or_default(),
         ),
-        "chat.list" => limit_rows(first, value_number(arguments.get("limit"), None)),
+        "chat.list" => filtered_rows(first, value_number(arguments.get("limit"), None), |_| true),
         "chat.search" => search_chat_rows(first, arguments),
         "chat.read" => {
-            let conversation = values.first().cloned().unwrap_or(Value::Null);
-            let page = values.get_mut(1).cloned().unwrap_or(Value::Null);
-            let mut output = Map::new();
-            output.insert("conversation".into(), conversation);
-            if let Some(messages) = page.get("messages") {
-                output.insert("messages".into(), messages.clone());
+            let mut output = json!({"conversation":first});
+            if let Some(page) = values.next() {
+                for key in ["messages", "page"] {
+                    if let Some(value) = page.get(key) {
+                        output[key] = value.clone();
+                    }
+                }
             }
-            if let Some(page_info) = page.get("page") {
-                output.insert("page".into(), page_info.clone());
-            }
-            Value::Object(output)
+            output
         }
         "runs.by-skill" => run_by_skill_report(first, arguments),
         _ => first,
@@ -708,17 +631,14 @@ fn normalize_cli_fallback_requests(
                 .map_err(|error| CliError::cli(error.to_string()))?;
             request.body = Some(json!({"source":source}));
         }
-        "skill.scan-local" => {
-            let roots = skill_cli::parse_csv_option(arguments.get("roots"));
+        "skill.scan-local" | "skill.scan-projects" => {
             let mut body = Map::new();
-            if let Some(roots) = roots {
-                body.insert("roots".into(), json!(roots));
-            }
-            request.body = Some(Value::Object(body));
-        }
-        "skill.scan-projects" => {
-            let mut body = Map::new();
-            for key in ["projectIds", "workspaceIds"] {
+            let keys: &[&str] = if id == "skill.scan-local" {
+                &["roots"]
+            } else {
+                &["projectIds", "workspaceIds"]
+            };
+            for &key in keys {
                 if let Some(values) = skill_cli::parse_csv_option(arguments.get(key)) {
                     body.insert(key.into(), json!(values));
                 }
@@ -802,75 +722,52 @@ fn execute_library_file_put(
     }
 }
 
-fn filter_automation_rows(value: Value, arguments: &Value) -> Value {
-    let Some(rows) = value.as_array() else {
+fn filtered_rows(value: Value, limit: Option<usize>, include: impl Fn(&Value) -> bool) -> Value {
+    let Value::Array(rows) = value else {
         return json!([]);
     };
-    let filters = ["status", "assigneeAgentId", "projectId", "outputMode"];
     Value::Array(
-        rows.iter()
-            .filter(|row| {
-                filters.iter().all(|key| {
-                    let Some(filter) = optional_input_string(arguments.get(*key)) else {
-                        return true;
-                    };
-                    row.get(*key).and_then(Value::as_str) == Some(filter.as_str())
-                })
-            })
-            .cloned()
+        rows.into_iter()
+            .filter(include)
+            .take(limit.unwrap_or(usize::MAX))
             .collect(),
     )
+}
+
+fn filter_automation_rows(value: Value, arguments: &Value) -> Value {
+    let filters = ["status", "assigneeAgentId", "projectId", "outputMode"]
+        .into_iter()
+        .filter_map(|key| optional_input_string(arguments.get(key)).map(|value| (key, value)))
+        .collect::<Vec<_>>();
+    filtered_rows(value, None, |row| {
+        filters
+            .iter()
+            .all(|(key, value)| row[*key].as_str() == Some(value.as_str()))
+    })
 }
 
 fn search_chat_rows(value: Value, arguments: &Value) -> Value {
-    let Some(rows) = value.as_array() else {
-        return json!([]);
-    };
     let query = value_string_any(arguments, &["query"])
         .unwrap_or_default()
         .to_lowercase();
-    let scope = optional_input_string(arguments.get("scope")).unwrap_or_else(|| "all".into());
-    let filtered = rows
-        .iter()
-        .filter(|row| match scope.as_str() {
-            "title" => contains_query(row.get("title"), &query),
-            "summary" => contains_query(row.get("summary"), &query),
-            "messages" => contains_query(row.get("searchPreview"), &query),
-            _ => true,
-        })
-        .cloned()
-        .collect::<Vec<_>>();
+    let scope = optional_input_string(arguments.get("scope"));
     let limit = value_number(arguments.get("limit"), Some(20));
-    Value::Array(filtered.into_iter().take(limit.unwrap_or(20)).collect())
-}
-
-fn limit_rows(value: Value, limit: Option<usize>) -> Value {
-    let Some(rows) = value.as_array() else {
-        return json!([]);
-    };
-    Value::Array(
-        rows.iter()
-            .take(limit.unwrap_or(rows.len()))
-            .cloned()
-            .collect(),
-    )
+    filtered_rows(value, limit, |row| match scope.as_deref() {
+        Some("title") => contains_query(row.get("title"), &query),
+        Some("summary") => contains_query(row.get("summary"), &query),
+        Some("messages") => contains_query(row.get("searchPreview"), &query),
+        _ => true,
+    })
 }
 
 fn search_plugin_directory(directory: Value, query: String) -> Value {
     let normalized = query.trim().to_lowercase();
-    let buckets = ["installed", "localApps", "discover"];
     let mut output = Map::new();
-    for bucket in buckets {
-        let rows = directory
-            .get(bucket)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let matched = rows
-            .into_iter()
-            .filter(|row| plugin_entry_matches(bucket, row, &normalized))
-            .collect::<Vec<_>>();
-        output.insert(bucket.into(), Value::Array(matched));
+    for bucket in ["installed", "localApps", "discover"] {
+        let rows = filtered_rows(directory[bucket].clone(), None, |row| {
+            plugin_entry_matches(bucket, row, &normalized)
+        });
+        output.insert(bucket.into(), rows);
     }
     Value::Object(output)
 }
@@ -879,43 +776,31 @@ fn plugin_entry_matches(bucket: &str, row: &Value, query: &str) -> bool {
     if query.is_empty() {
         return false;
     }
-    let keys: &[&str] = match bucket {
-        "installed" => &[
-            "id",
-            "name",
-            "displayName",
-            "description",
-            "publisher",
-            "sourceLabel",
-        ],
-        "localApps" => &["id", "appId", "name", "description", "appKey"],
-        _ => &[
-            "reportId",
-            "packageId",
-            "name",
-            "displayName",
-            "description",
-            "publisher",
-            "sourceLabel",
-            "category",
-        ],
+    let matches =
+        |item: &Value, keys: &[&str]| keys.iter().any(|key| contains_query(item.get(*key), query));
+    let common = [
+        "name",
+        "displayName",
+        "description",
+        "publisher",
+        "sourceLabel",
+    ];
+    let matched = match bucket {
+        "installed" => matches(row, &["id"]) || matches(row, &common),
+        "localApps" => matches(row, &["id", "appId", "name", "description", "appKey"]),
+        _ => matches(row, &["reportId", "packageId", "category"]) || matches(row, &common),
     };
-    keys.iter().any(|key| contains_query(row.get(*key), query))
-        || row
-            .get("components")
-            .and_then(Value::as_array)
-            .is_some_and(|components| {
-                let component_keys: &[&str] = if bucket == "installed" {
-                    &["key", "displayName", "type"]
-                } else {
-                    &["key", "name", "type"]
-                };
-                components.iter().any(|component| {
-                    component_keys
-                        .iter()
-                        .any(|key| contains_query(component.get(*key), query))
-                })
-            })
+    let name_key = if bucket == "installed" {
+        "displayName"
+    } else {
+        "name"
+    };
+    matched
+        || row["components"].as_array().is_some_and(|components| {
+            components
+                .iter()
+                .any(|component| matches(component, &["key", name_key, "type"]))
+        })
 }
 
 fn contains_query(value: Option<&Value>, query: &str) -> bool {
@@ -925,11 +810,7 @@ fn contains_query(value: Option<&Value>, query: &str) -> bool {
 }
 
 fn optional_input_string(value: Option<&Value>) -> Option<String> {
-    value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+    value.and_then(Value::as_str).and_then(super::trimmed_owned)
 }
 
 fn value_string_any(value: &Value, keys: &[&str]) -> Option<String> {
@@ -946,100 +827,70 @@ fn value_number(value: Option<&Value>, fallback: Option<usize>) -> Option<usize>
     parsed.filter(|value| *value > 0).or(fallback)
 }
 
+// Stable sorting preserves the first appearance of groups tied by count.
+// Retain the first row of each group for its display metadata.
+fn ranked_rows<'a>(
+    rows: impl Iterator<Item = (&'a str, &'a Value)>,
+    project: impl Fn(&str, &Value, usize) -> Value,
+) -> Vec<Value> {
+    let mut groups = Vec::new();
+    let mut positions = BTreeMap::new();
+    for (key, row) in rows {
+        let index = *positions.entry(key).or_insert_with(|| {
+            groups.push((key, row, 0usize));
+            groups.len() - 1
+        });
+        groups[index].2 += 1;
+    }
+    groups.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+    groups
+        .into_iter()
+        .map(|(key, row, count)| project(key, row, count))
+        .collect()
+}
+
 fn run_by_skill_report(page: Value, arguments: &Value) -> Value {
-    let items = page
-        .get("items")
-        .and_then(Value::as_array)
-        .cloned()
+    let items = page["items"]
+        .as_array()
+        .map(Vec::as_slice)
         .unwrap_or_default();
     let skill = value_string_any(arguments, &["skill"]).unwrap_or_default();
     let evidence = value_string_any(arguments, &["evidence"]).unwrap_or_else(|| "used".into());
-    let mut status_counts = BTreeMap::<&str, usize>::from([
-        ("succeeded", 0),
-        ("failed", 0),
-        ("cancelled", 0),
-        ("timedOut", 0),
-        ("running", 0),
-        ("queued", 0),
-        ("other", 0),
-    ]);
-    let mut agents: Vec<(String, Value, usize)> = Vec::new();
-    let mut issues: Vec<(String, Value, Value, usize)> = Vec::new();
-    let mut errors: Vec<(String, usize)> = Vec::new();
-
-    for row in &items {
-        match row
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-        {
-            "succeeded" => *status_counts.get_mut("succeeded").unwrap() += 1,
-            "failed" => *status_counts.get_mut("failed").unwrap() += 1,
-            "cancelled" => *status_counts.get_mut("cancelled").unwrap() += 1,
-            "timed_out" => *status_counts.get_mut("timedOut").unwrap() += 1,
-            "running" => *status_counts.get_mut("running").unwrap() += 1,
-            "queued" => *status_counts.get_mut("queued").unwrap() += 1,
-            _ => *status_counts.get_mut("other").unwrap() += 1,
-        }
-        let agent_id = row
-            .get("agentId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        if let Some(agent) = agents.iter_mut().find(|agent| agent.0 == agent_id) {
-            agent.2 += 1;
-        } else {
-            agents.push((
-                agent_id,
-                row.get("agentName").cloned().unwrap_or(Value::Null),
-                1,
-            ));
-        }
-        if let Some(issue) = row.get("issue").filter(|value| !value.is_null()) {
-            let issue_id = issue.get("id").and_then(Value::as_str).unwrap_or_default();
-            if let Some(existing) = issues.iter_mut().find(|entry| entry.0 == issue_id) {
-                existing.3 += 1;
-            } else {
-                issues.push((
-                    issue_id.to_owned(),
-                    issue.get("identifier").cloned().unwrap_or(Value::Null),
-                    issue.get("title").cloned().unwrap_or(Value::Null),
-                    1,
-                ));
-            }
-        }
-        if let Some(error) = row
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            if let Some(existing) = errors.iter_mut().find(|entry| entry.0 == error) {
-                existing.1 += 1;
-            } else {
-                errors.push((error.to_owned(), 1));
-            }
-        }
+    let mut status_counts = BTreeMap::<&str, usize>::new();
+    for row in items {
+        let status = match row["status"].as_str() {
+            Some(status @ ("succeeded" | "failed" | "cancelled" | "running" | "queued")) => status,
+            Some("timed_out") => "timedOut",
+            _ => "other",
+        };
+        *status_counts.entry(status).or_default() += 1;
     }
-    agents.sort_by_key(|entry| std::cmp::Reverse(entry.2));
-    issues.sort_by_key(|entry| std::cmp::Reverse(entry.3));
-    errors.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-
-    let agents_output = agents
-        .into_iter()
-        .map(|(id, name, count)| json!({"id":id,"name":name,"count":count}))
-        .collect::<Vec<_>>();
-    let issues_output = issues
-        .into_iter()
-        .map(|(id, identifier, title, count)| {
-            json!({"id":id,"identifier":identifier,"title":title,"count":count})
-        })
-        .collect::<Vec<_>>();
-    let common_errors = errors
-        .into_iter()
-        .take(5)
-        .map(|(summary, count)| json!({"summary":summary,"count":count}))
-        .collect::<Vec<_>>();
+    let count = |status: &str| status_counts.get(status).copied().unwrap_or_default();
+    let agents_output = ranked_rows(
+        items
+            .iter()
+            .map(|row| (row["agentId"].as_str().unwrap_or_default(), row)),
+        |id, row, count| json!({"id":id, "name":row["agentName"], "count":count}),
+    );
+    let issues_output = ranked_rows(
+        items
+            .iter()
+            .map(|row| &row["issue"])
+            .filter(|issue| !issue.is_null())
+            .map(|issue| (issue["id"].as_str().unwrap_or_default(), issue)),
+        |id, issue, count| {
+            json!({
+                "id":id, "identifier":issue["identifier"], "title":issue["title"], "count":count
+            })
+        },
+    );
+    let mut common_errors = ranked_rows(
+        items
+            .iter()
+            .filter_map(|row| super::nonempty(row["error"].as_str()).map(|summary| (summary, row))),
+        |summary, _, count| json!({"summary":summary, "count":count}),
+    );
+    common_errors.truncate(5);
     let next_commands = items
         .iter()
         .take(5)
@@ -1062,13 +913,13 @@ fn run_by_skill_report(page: Value, arguments: &Value) -> Value {
         "skill": {"query":skill,"evidenceType":evidence},
         "summary": {
             "total": items.len(),
-            "succeeded": status_counts["succeeded"],
-            "failed": status_counts["failed"],
-            "cancelled": status_counts["cancelled"],
-            "timedOut": status_counts["timedOut"],
-            "running": status_counts["running"],
-            "queued": status_counts["queued"],
-            "other": status_counts["other"],
+            "succeeded": count("succeeded"),
+            "failed": count("failed"),
+            "cancelled": count("cancelled"),
+            "timedOut": count("timedOut"),
+            "running": count("running"),
+            "queued": count("queued"),
+            "other": count("other"),
             "agents": agents_output,
             "issues": issues_output,
             "commonErrors": common_errors,
@@ -1105,27 +956,17 @@ fn execute_direct_request(
         format!("{}?{encoded_query}", request.path)
     };
     let url = build_request_url(identity.api_url(), &request.path, &encoded_query)?;
-    let timeout = request_timeout(environment)?;
-    let client = Client::builder()
-        .timeout(timeout)
-        .redirect(Policy::none())
-        .build()
-        .map_err(|_| {
-            CliError::transport("api_transport_error", "could not initialize API client")
-        })?;
-    let mut builder = match request.method {
-        HttpMethod::Get => client.get(url),
-        HttpMethod::Post => client.post(url),
-        HttpMethod::Patch => client.patch(url),
-        HttpMethod::Delete => client.delete(url),
-    }
-    .header(ACCEPT, "application/json")
-    .header(
-        AUTHORIZATION,
-        HeaderValue::from_str(&format!("Bearer {}", identity.api_key())).map_err(|_| {
-            CliError::cli("API key contains characters that are invalid in an HTTP header")
-        })?,
-    );
+    let client = api_client(environment)?;
+    let method = match request.method {
+        HttpMethod::Get => reqwest::Method::GET,
+        HttpMethod::Post => reqwest::Method::POST,
+        HttpMethod::Patch => reqwest::Method::PATCH,
+        HttpMethod::Delete => reqwest::Method::DELETE,
+    };
+    let mut builder = client
+        .request(method.clone(), url)
+        .header(ACCEPT, "application/json")
+        .header(AUTHORIZATION, bearer_header(identity.api_key())?);
 
     if request.method != HttpMethod::Get {
         if let Some(agent_id) = identity.agent_id() {
@@ -1149,52 +990,37 @@ fn execute_direct_request(
     let issue_transport_budget =
         IssueTransportBudget::from_environment(environment, TransportSurface::Mcp);
     let reservation = match issue_transport_budget.reserve(
-        Some(http_method_name(request.method)),
+        Some(method.as_str()),
         &public_request_path,
         request.body.as_ref(),
-    ) {
-        Ok(ReserveOutcome::Untracked) => None,
-        Ok(ReserveOutcome::Allowed(reservation)) => Some(reservation),
-        Ok(ReserveOutcome::Blocked(error)) | Err(error) => {
-            return Err(issue_budget_error(error));
-        }
+    )? {
+        ReserveOutcome::Untracked => None,
+        ReserveOutcome::Allowed(reservation) => Some(reservation),
+        ReserveOutcome::Blocked(error) => return Err(error.into()),
     };
 
     let response = match builder.send() {
         Ok(response) => response,
         Err(error) => {
-            issue_transport_budget
-                .succeed(reservation.as_ref())
-                .map_err(issue_budget_error)?;
-            return Err(if error.is_timeout() {
-                CliError::transport("request_timeout", "API request timed out")
-            } else {
-                CliError::transport(
-                    "api_transport_error",
-                    "API request failed before receiving a response",
-                )
-            });
+            issue_transport_budget.succeed(reservation.as_ref())?;
+            return Err(transport_error(error));
         }
     };
     let status = response.status().as_u16();
     if (200..300).contains(&status) {
-        issue_transport_budget
-            .succeed(reservation.as_ref())
-            .map_err(issue_budget_error)?;
+        issue_transport_budget.succeed(reservation.as_ref())?;
     }
-    let body = read_bounded_with_limit(response, request.response_limit)?;
+    let body = read_bounded(response, request.response_limit)?;
     if !(200..300).contains(&status) {
         let upstream_error = api_response_error(status, &body, identity.api_key());
-        let outcome = issue_transport_budget
-            .fail(
-                reservation.as_ref(),
-                status,
-                &upstream_error.code,
-                &upstream_error.message,
-                upstream_error.details.as_ref(),
-            )
-            .map_err(issue_budget_error)?;
-        return Err(issue_budget_outcome_error(outcome));
+        let outcome = issue_transport_budget.fail(
+            reservation.as_ref(),
+            status,
+            &upstream_error.code,
+            &upstream_error.message,
+            upstream_error.details.as_ref(),
+        )?;
+        return Err(outcome.into());
     }
     if body.is_empty() {
         return Ok(json!({}));
@@ -1205,58 +1031,15 @@ fn execute_direct_request(
     Ok(value)
 }
 
-fn http_method_name(method: HttpMethod) -> &'static str {
-    match method {
-        HttpMethod::Get => "GET",
-        HttpMethod::Post => "POST",
-        HttpMethod::Patch => "PATCH",
-        HttpMethod::Delete => "DELETE",
+impl<Details: Into<Option<Value>>> From<BudgetFailure<Details>> for CliError {
+    fn from(error: BudgetFailure<Details>) -> Self {
+        Self {
+            message: error.message,
+            status: Some(error.status),
+            code: error.code,
+            details: error.details.into(),
+        }
     }
-}
-
-fn issue_budget_error(error: BudgetFailure) -> CliError {
-    CliError {
-        message: error.message,
-        status: Some(error.status),
-        code: error.code,
-        details: Some(error.details),
-    }
-}
-
-fn issue_budget_outcome_error(error: FailureOutcome) -> CliError {
-    CliError {
-        message: error.message,
-        status: Some(error.status),
-        code: error.code,
-        details: error.details,
-    }
-}
-
-fn read_bounded_with_limit(response: Response, limit: usize) -> Result<Vec<u8>, CliError> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > limit as u64)
-    {
-        return Err(CliError::response_too_large());
-    }
-    let mut bytes = Vec::new();
-    response
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::TimedOut {
-                CliError::transport(
-                    "request_timeout",
-                    "API request timed out while reading the response",
-                )
-            } else {
-                CliError::transport("api_transport_error", "API response could not be read")
-            }
-        })?;
-    if bytes.len() > limit {
-        return Err(CliError::response_too_large());
-    }
-    Ok(bytes)
 }
 
 fn plan_error(error: PlanError) -> Value {
@@ -1394,14 +1177,6 @@ fn has_modern_envelope(params: &Value) -> bool {
             .is_some_and(Value::is_object)
 }
 
-fn env_value(environment: &BTreeMap<String, String>, key: &str) -> Option<String> {
-    environment
-        .get(key)
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-}
-
 fn shorten_cli_output(value: Value) -> Value {
     match value {
         Value::Array(values) => Value::Array(values.into_iter().map(shorten_cli_output).collect()),
@@ -1444,144 +1219,86 @@ fn shorten_cli_output(value: Value) -> Value {
 }
 
 fn display_id_for_cli(key: &str, uuid: &str, parent: &Map<String, Value>) -> Option<String> {
+    let identifier = |row: &Map<String, Value>| {
+        row.get("identifier")
+            .or_else(|| row.get("issueIdentifier"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+    };
     if key == "entityId"
         && parent.get("entityType").and_then(Value::as_str) == Some("issue")
-        && let Some(identifier) = issue_identifier(parent)
+        && let Some(id) =
+            identifier(parent).or_else(|| identifier(parent.get("details")?.as_object()?))
     {
-        return Some(identifier);
+        return Some(id);
     }
-    if key == "id" {
-        if let Some(short_ref) = parent
+    if key == "id"
+        && let Some(id) = parent
             .get("shortRef")
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
-        {
-            return Some(short_ref.to_owned());
-        }
-        if let Some(identifier) = parent
-            .get("identifier")
-            .or_else(|| parent.get("issueIdentifier"))
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-        {
-            return Some(identifier.to_owned());
-        }
+            .map(str::to_owned)
+            .or_else(|| identifier(parent))
+    {
+        return Some(id);
     }
-    if let Some(kind) = typed_ref_kind_for_id_key(key, parent) {
-        return Some(format!("{}_{}", kind_prefix(kind), compact_uuid(uuid)?));
+    match typed_ref_prefix(key, parent) {
+        Some(prefix) => Some(format!("{prefix}_{}", compact_uuid(uuid, 8)?)),
+        None => compact_uuid(uuid, 12),
     }
-    short_uuid(uuid)
 }
 
-fn issue_identifier(parent: &Map<String, Value>) -> Option<String> {
-    parent
-        .get("identifier")
-        .or_else(|| parent.get("issueIdentifier"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            parent
-                .get("details")
-                .and_then(|details| {
-                    details
-                        .get("identifier")
-                        .or_else(|| details.get("issueIdentifier"))
-                })
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-        })
-        .map(str::to_owned)
-}
-
-fn typed_ref_kind_for_id_key(key: &str, parent: &Map<String, Value>) -> Option<&'static str> {
-    let lower = key.to_ascii_lowercase();
+fn typed_ref_prefix(key: &str, parent: &Map<String, Value>) -> Option<&'static str> {
     if key == "id" {
-        let entity = parent
-            .get("type")
-            .and_then(Value::as_str)?
-            .to_ascii_lowercase();
+        let entity = parent.get("type")?.as_str()?.to_ascii_lowercase();
         return match entity.as_str() {
-            "agent" => Some("agent"),
-            "chat" | "chat_conversation" | "conversation" => Some("chat"),
-            "conversation_message" | "chat_message" | "message" => Some("message"),
+            "agent" => Some("agt"),
+            "chat" | "chat_conversation" | "conversation" => Some("cht"),
+            "conversation_message" | "chat_message" | "message" => Some("msg"),
             "run" | "heartbeat_run" => Some("run"),
-            "project" => Some("project"),
-            "goal" => Some("goal"),
-            "user" => Some("user"),
-            "issue" => Some("issue"),
-            "issue_comment" | "comment" => Some("issue_comment"),
+            "project" => Some("prj"),
+            "goal" => Some("gol"),
+            "user" => Some("usr"),
+            "issue" => Some("iss"),
+            "issue_comment" | "comment" => Some("cmt"),
             _ => None,
         };
     }
-    if lower.contains("agentid")
-        || (key == "actorId" && parent.get("actorType").and_then(Value::as_str) == Some("agent"))
-    {
-        return Some("agent");
-    }
-    if lower.contains("commentid") {
-        return Some("issue_comment");
-    }
-    if lower.contains("runid") {
-        return Some("run");
-    }
-    if lower.contains("messageid") || lower.contains("conversationmessageid") {
-        return Some("message");
-    }
-    if lower.contains("chatid") || lower.contains("conversationid") {
-        return Some("chat");
-    }
-    if lower.contains("projectid") {
-        return Some("project");
-    }
-    if lower.contains("goalid") {
-        return Some("goal");
-    }
-    if lower.contains("userid")
-        || (key == "actorId" && parent.get("actorType").and_then(Value::as_str) == Some("user"))
-    {
-        return Some("user");
-    }
-    if lower.contains("issueid") {
-        return Some("issue");
+    if key == "actorId" {
+        return match parent.get("actorType")?.as_str()? {
+            "agent" => Some("agt"),
+            "user" => Some("usr"),
+            _ => None,
+        };
     }
     if key == "entityId" && parent.get("entityType").and_then(Value::as_str) == Some("issue") {
-        return Some("issue");
+        return Some("iss");
     }
-    None
+    let lower = key.to_ascii_lowercase();
+    // First match wins for compound keys.
+    [
+        ("agentid", "agt"),
+        ("commentid", "cmt"),
+        ("runid", "run"),
+        ("messageid", "msg"),
+        ("chatid", "cht"),
+        ("conversationid", "cht"),
+        ("projectid", "prj"),
+        ("goalid", "gol"),
+        ("userid", "usr"),
+        ("issueid", "iss"),
+    ]
+    .into_iter()
+    .find_map(|(part, prefix)| lower.contains(part).then_some(prefix))
 }
 
-fn kind_prefix(kind: &str) -> &'static str {
-    match kind {
-        "agent" => "agt",
-        "chat" => "cht",
-        "issue_comment" => "cmt",
-        "run" => "run",
-        "message" => "msg",
-        "project" => "prj",
-        "goal" => "gol",
-        "user" => "usr",
-        "issue" => "iss",
-        _ => unreachable!("known short-ref kind"),
-    }
-}
-
-fn compact_uuid(value: &str) -> Option<String> {
+fn compact_uuid(value: &str, length: usize) -> Option<String> {
     is_uuid_like(value).then(|| {
         value
             .chars()
             .filter(|character| *character != '-')
-            .take(8)
-            .collect::<String>()
-            .to_ascii_lowercase()
-    })
-}
-
-fn short_uuid(value: &str) -> Option<String> {
-    is_uuid_like(value).then(|| {
-        value
-            .chars()
-            .filter(|character| *character != '-')
-            .take(12)
+            .take(length)
             .collect::<String>()
             .to_ascii_lowercase()
     })
@@ -1614,15 +1331,11 @@ fn shorten_uuid_references(value: &str) -> String {
             let candidate = &value[cursor..cursor + 36];
             let left_boundary = cursor == 0 || !is_word_byte(bytes[cursor - 1]);
             let right_boundary = cursor + 36 == bytes.len() || !is_word_byte(bytes[cursor + 36]);
-            if left_boundary && right_boundary && is_uuid_like(candidate) {
-                output.push_str(
-                    &candidate
-                        .chars()
-                        .filter(|character| *character != '-')
-                        .take(12)
-                        .collect::<String>()
-                        .to_ascii_lowercase(),
-                );
+            if left_boundary
+                && right_boundary
+                && let Some(short) = compact_uuid(candidate, 12)
+            {
+                output.push_str(&short);
                 cursor += 36;
                 continue;
             }
@@ -2049,6 +1762,38 @@ mod tests {
 
         server.join().unwrap();
         fs::remove_dir_all(state_dir).unwrap();
+    }
+
+    #[test]
+    fn skill_report_preserves_first_metadata_and_first_seen_order_for_ties() {
+        let page = json!({"items": [
+            {"agentId":"z", "agentName":"First", "issue":{"id":"b","title":"Original"}, "status":"timed_out", "error":" late "},
+            {"agentId":"a", "error":"retry"},
+            {"agentId":"z", "agentName":"Changed", "issue":{"id":"b","title":"Renamed"}, "error":"late"},
+            {"agentId":"a", "error":"second"},
+            {"agentId":"y", "error":"third"},
+            {"agentId":"r", "error":"fourth"},
+            {"agentId":"q", "error":"fifth"}
+        ]});
+        let report = run_by_skill_report(page, &json!({}));
+        let summary = &report["summary"];
+        assert_eq!(
+            summary["agents"][0],
+            json!({"id":"z","name":"First","count":2})
+        );
+        assert_eq!(summary["agents"][1]["id"], "a");
+        assert_eq!(
+            summary["issues"],
+            json!([{"id":"b","identifier":null,"title":"Original","count":2}])
+        );
+        assert_eq!(
+            summary["commonErrors"][0],
+            json!({"summary":"late","count":2})
+        );
+        assert_eq!(summary["commonErrors"][4]["summary"], "fourth");
+        assert_eq!(summary["commonErrors"].as_array().unwrap().len(), 5);
+        assert_eq!(summary["timedOut"], 1);
+        assert_eq!(summary["other"], 6);
     }
 
     #[test]

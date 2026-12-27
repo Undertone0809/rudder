@@ -21,6 +21,7 @@ use rudder_native_process_transport::{
     ConnectionLaunchPermit, ConnectionReceipt, HostCleanupProof,
 };
 use std::{
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -110,7 +111,7 @@ pub(crate) fn execute_turn(
     attempt_id: &str,
     owner_token: &str,
     existing_session: Option<&str>,
-    extra_env: &std::collections::BTreeMap<String, String>,
+    extra_env: &BTreeMap<String, String>,
     instruction_context_sections: &[String],
     include_goal_runtime_prefix: bool,
     on_spawned: impl FnOnce(&mut ClaudeTransport) -> Result<(), ClaudeExecutionError>,
@@ -176,32 +177,12 @@ pub(crate) fn execute_turn(
     let mut env = profile
         .environment()
         .map_err(|_| ClaudeExecutionError::InvalidConfiguration)?;
-    for (key, value) in &local.env {
-        if matches!(key.as_str(), "HOME" | "USERPROFILE" | "CLAUDE_CONFIG_DIR")
-            || key.is_empty()
-            || key.contains('=')
-            || key.contains('\0')
-            || value.contains('\0')
-        {
-            return Err(ClaudeExecutionError::InvalidConfiguration.into());
-        }
-        env.insert(key.clone(), value.clone());
-    }
+    merge_env(&mut env, &local.env)?;
     // Agent-controlled runtime environment cannot forge Rudder Agent JWT
     // authentication. The context bridge may re-add this exact key only after
     // signing it from trusted identity/run state.
     env.remove("RUDDER_API_KEY");
-    for (key, value) in extra_env {
-        if matches!(key.as_str(), "HOME" | "USERPROFILE" | "CLAUDE_CONFIG_DIR")
-            || key.is_empty()
-            || key.contains('=')
-            || key.contains('\0')
-            || value.contains('\0')
-        {
-            return Err(ClaudeExecutionError::InvalidConfiguration.into());
-        }
-        env.insert(key.clone(), value.clone());
-    }
+    merge_env(&mut env, extra_env)?;
     env.insert("PATH".into(), local.executable_search_path.clone());
     let session = match existing_session {
         Some(value) => ClaudeSessionMode::Resume {
@@ -290,29 +271,16 @@ pub(crate) fn execute_turn(
         if wait.is_zero() {
             continue;
         }
-        match transport.poll_cleanup(wait) {
-            Ok(Some(ClaudeTransportEvent::Lifecycle(value)))
-                if value.get("type").and_then(serde_json::Value::as_str) == Some("terminal") =>
-            {
-                break;
-            }
-            Ok(Some(_)) | Ok(None) => {}
-            Err(_) => break,
+        if cleanup_finished(&mut transport, wait) {
+            break;
         }
     }
     // A synchronous cleanup tick may have outlived its reserved budget. Drain
     // the finite host queue without blocking before deciding that cleanup
     // proof is missing. Never flush pending provider writes on this path.
     for _ in 0..MAX_FINAL_CLEANUP_DRAIN_EVENTS {
-        match transport.poll_cleanup(Duration::ZERO) {
-            Ok(Some(ClaudeTransportEvent::Lifecycle(value)))
-                if value.get("type").and_then(serde_json::Value::as_str) == Some("terminal") =>
-            {
-                break;
-            }
-            Ok(Some(_)) => {}
-            Ok(None) | Err(ClaudeError::Closed | ClaudeError::Timeout) => break,
-            Err(_) => break,
+        if cleanup_finished(&mut transport, Duration::ZERO) {
+            break;
         }
     }
     let cleanup = transport.take_cleanup_proof();
@@ -342,6 +310,33 @@ pub(crate) fn execute_turn(
         stop: None,
         cleanup,
     })
+}
+
+fn cleanup_finished(transport: &mut ClaudeTransport, wait: Duration) -> bool {
+    match transport.poll_cleanup(wait) {
+        Ok(Some(ClaudeTransportEvent::Lifecycle(value))) => value["type"] == "terminal",
+        Ok(Some(_)) => false,
+        Ok(None) => wait.is_zero(),
+        Err(_) => true,
+    }
+}
+
+fn merge_env(
+    env: &mut BTreeMap<String, String>,
+    bindings: &BTreeMap<String, String>,
+) -> Result<(), ClaudeExecutionError> {
+    for (key, value) in bindings {
+        if matches!(key.as_str(), "HOME" | "USERPROFILE" | "CLAUDE_CONFIG_DIR")
+            || key.is_empty()
+            || key.contains('=')
+            || key.contains('\0')
+            || value.contains('\0')
+        {
+            return Err(ClaudeExecutionError::InvalidConfiguration);
+        }
+        env.insert(key.clone(), value.clone());
+    }
+    Ok(())
 }
 
 fn claude_instruction_entry_path(

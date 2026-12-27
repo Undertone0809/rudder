@@ -256,7 +256,7 @@ fn read_turn_over_transport(
         return Err(ThreadReadError::Unavailable);
     }
     let deadline = Instant::now() + timeout;
-    wait_for_spawn(transport, deadline)?;
+    wait_for_lifecycle(transport, deadline, LifecycleWait::Spawn)?;
     let initialize_id = transport
         .request(
             "initialize",
@@ -273,7 +273,7 @@ fn read_turn_over_transport(
     transport
         .notify("initialized", serde_json::json!({}))
         .map_err(map_transport_error)?;
-    wait_for_notification_written(transport, deadline)?;
+    wait_for_lifecycle(transport, deadline, LifecycleWait::NotificationWritten)?;
     let read_id = transport
         .request_thread_read(thread_id)
         .map_err(map_transport_error)?;
@@ -528,48 +528,42 @@ fn looks_like_credential_output(output: &str) -> bool {
         .is_some_and(|start| !lower[start + "bearer ".len()..].trim().is_empty())
 }
 
-fn wait_for_spawn(
+fn receive_until(
     transport: &mut OwnedTransport,
     deadline: Instant,
-) -> Result<(), ThreadReadError> {
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(ThreadReadError::Unavailable);
-        }
-        match transport.receive(remaining).map_err(map_transport_error)? {
-            TransportEvent::Lifecycle(event) if event["type"] == "spawned" => return Ok(()),
-            TransportEvent::Lifecycle(event)
-                if matches!(event["type"].as_str(), Some("terminal" | "app-exit")) =>
-            {
-                return Err(ThreadReadError::Unavailable);
-            }
-            TransportEvent::Lifecycle(_) => {}
-            _ => return Err(ThreadReadError::Malformed),
-        }
+) -> Result<TransportEvent, ThreadReadError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(ThreadReadError::Unavailable);
     }
+    transport.receive(remaining).map_err(map_transport_error)
 }
 
-fn wait_for_notification_written(
+enum LifecycleWait {
+    Spawn,
+    NotificationWritten,
+}
+
+fn wait_for_lifecycle(
     transport: &mut OwnedTransport,
     deadline: Instant,
+    expected: LifecycleWait,
 ) -> Result<(), ThreadReadError> {
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(ThreadReadError::Unavailable);
-        }
-        match transport.receive(remaining).map_err(map_transport_error)? {
-            TransportEvent::FrameWritten { request_id: None } => return Ok(()),
-            TransportEvent::Lifecycle(event)
-                if matches!(event["type"].as_str(), Some("terminal" | "app-exit")) =>
+        match receive_until(transport, deadline)? {
+            TransportEvent::Lifecycle(event) => match event["type"].as_str() {
+                Some("terminal" | "app-exit") => return Err(ThreadReadError::Unavailable),
+                Some("spawned") if matches!(expected, LifecycleWait::Spawn) => return Ok(()),
+                _ => {}
+            },
+            TransportEvent::FrameWritten { request_id: None }
+                if matches!(expected, LifecycleWait::NotificationWritten) =>
             {
-                return Err(ThreadReadError::Unavailable);
+                return Ok(());
             }
-            TransportEvent::Lifecycle(_) => {}
             TransportEvent::Rpc(SessionObservation::Incoming(crate::Message::Notification {
                 ..
-            })) => {}
+            })) if matches!(expected, LifecycleWait::NotificationWritten) => {}
             _ => return Err(ThreadReadError::Malformed),
         }
     }
@@ -584,11 +578,7 @@ fn wait_for_response(
     let mut written = false;
     let mut outcome = None;
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(ThreadReadError::Unavailable);
-        }
-        match transport.receive(remaining).map_err(map_transport_error)? {
+        match receive_until(transport, deadline)? {
             TransportEvent::Rpc(SessionObservation::Completed {
                 id,
                 method: actual,
