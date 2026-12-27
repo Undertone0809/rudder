@@ -318,12 +318,7 @@ impl ActorEnvelope {
         replay: &mut NonceReplayGuard,
     ) -> Result<VerifiedActor, AuthError> {
         self.validate()?;
-        if request.now < self.issued_at {
-            return Err(AuthError::NotYetValid);
-        }
-        if request.now >= self.expires_at {
-            return Err(AuthError::Expired);
-        }
+        validate_freshness(self.issued_at, self.expires_at, request.now)?;
         self.verify_signature(secret)?;
         self.verify_request_bindings(request)?;
         replay.claim(&self.nonce, self.expires_at, request.now)?;
@@ -404,15 +399,7 @@ impl ActorEnvelope {
     }
 
     fn verify_signature(&self, secret: &[u8]) -> Result<(), AuthError> {
-        let provided = hex::decode(&self.signature).map_err(|_| AuthError::InvalidSignature)?;
-        if provided.len() != SHA256_BYTES {
-            return Err(AuthError::InvalidSignature);
-        }
-        let expected = hmac_bytes(secret, &self.signing_bytes())?;
-        if expected.as_slice().ct_eq(provided.as_slice()).unwrap_u8() != 1 {
-            return Err(AuthError::InvalidSignature);
-        }
-        Ok(())
+        verify_hmac(secret, &self.signing_bytes(), &self.signature)
     }
 
     fn verify_request_bindings(&self, request: &RequestContext<'_>) -> Result<(), AuthError> {
@@ -651,6 +638,21 @@ impl SigningKey {
         })
     }
 
+    /// Verify a fresh message in a caller-defined signing domain.
+    /// The caller binds the request in that domain and claims the signed nonce.
+    pub fn verify_message(
+        &self,
+        message: &[u8],
+        signature: &str,
+        issued_at: u64,
+        expires_at: u64,
+        now: u64,
+    ) -> Result<(), AuthError> {
+        validate_time_window(issued_at, expires_at)?;
+        validate_freshness(issued_at, expires_at, now)?;
+        verify_hmac(self.as_bytes(), message, signature)
+    }
+
     fn as_bytes(&self) -> &[u8] {
         self.secret.as_slice()
     }
@@ -695,6 +697,18 @@ type HmacSha256 = Hmac<Sha256>;
 
 fn hmac_signature(secret: &[u8], input: &[u8]) -> Result<String, AuthError> {
     Ok(hex::encode(hmac_bytes(secret, input)?))
+}
+
+fn verify_hmac(secret: &[u8], input: &[u8], signature: &str) -> Result<(), AuthError> {
+    let provided = hex::decode(signature).map_err(|_| AuthError::InvalidSignature)?;
+    if provided.len() != SHA256_BYTES {
+        return Err(AuthError::InvalidSignature);
+    }
+    let expected = hmac_bytes(secret, input)?;
+    if expected.as_slice().ct_eq(provided.as_slice()).unwrap_u8() != 1 {
+        return Err(AuthError::InvalidSignature);
+    }
+    Ok(())
 }
 
 fn hmac_bytes(secret: &[u8], input: &[u8]) -> Result<Vec<u8>, AuthError> {
@@ -743,11 +757,25 @@ fn validate_claims(
     validate_body_hash(body_hash)?;
     validate_text(request_id, "requestId")?;
     validate_text(nonce, "nonce")?;
+    validate_time_window(issued_at, expires_at)
+}
+
+fn validate_time_window(issued_at: u64, expires_at: u64) -> Result<(), AuthError> {
     if issued_at == 0 || expires_at <= issued_at {
         return Err(AuthError::InvalidTimestamp);
     }
     if expires_at - issued_at > MAX_ENVELOPE_LIFETIME_SECONDS {
         return Err(AuthError::InvalidTimestamp);
+    }
+    Ok(())
+}
+
+fn validate_freshness(issued_at: u64, expires_at: u64, now: u64) -> Result<(), AuthError> {
+    if now < issued_at {
+        return Err(AuthError::NotYetValid);
+    }
+    if now >= expires_at {
+        return Err(AuthError::Expired);
     }
     Ok(())
 }
