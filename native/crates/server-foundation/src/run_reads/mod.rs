@@ -1,6 +1,7 @@
 //! Organization-scoped read authority for legacy and current Run rows.
 //! Node authenticates and resolves references; no mutation-owner switch or
 //! Node fallback can replace these domain queries and public projections.
+mod intelligence_events;
 mod projection;
 pub(crate) mod redaction;
 use crate::{
@@ -54,6 +55,11 @@ enum RunReadRequest {
         run_id: String,
         after_seq: f64,
         limit: f64,
+        redaction: Redaction,
+    },
+    IntelligenceEvents {
+        run_id: String,
+        page: intelligence_events::PageRequest,
         redaction: Redaction,
     },
     WorkspaceOperations {
@@ -388,13 +394,15 @@ async fn read(
                 .await?;
             let result = rows
                 .into_iter()
-                .map(|raw| {
-                    let raw = redaction::decode_event_payload_column(&raw).map_err(encode_error)?;
-                    redact_json(&raw, &redaction, true).map_err(encode_error)
-                })
+                .map(|raw| redact_event(&raw, &redaction))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(response(list_json(result)))
         }
+        RunReadRequest::IntelligenceEvents {
+            run_id,
+            page,
+            redaction,
+        } => intelligence_events::read(pool, org, &run_id, owner, page, redaction).await,
         RunReadRequest::WorkspaceOperations {
             run_id,
             mut redaction,
@@ -473,6 +481,11 @@ SELECT id::text, true AS pinned, NULL::text AS issue_id FROM pinned UNION ALL SE
     }
 }
 
+fn redact_event(raw: &str, redaction: &Redaction) -> Result<String, sqlx::Error> {
+    let raw = self::redaction::decode_event_payload_column(raw).map_err(encode_error)?;
+    redact_json(&raw, redaction, true).map_err(encode_error)
+}
+
 pub(super) async fn run_reads(
     state: web::Data<AppState>,
     request: HttpRequest,
@@ -492,6 +505,11 @@ pub(super) async fn read_with_native_auth(
     native_auth: &MemberDirectoryNativeAuth<'_>,
     input: serde_json::Value,
 ) -> HttpResponse {
+    let forbidden_message = if input["operation"] == "intelligenceEvents" {
+        "User does not have access to this organization"
+    } else {
+        native_run_forbidden_message(identity)
+    };
     let owner = match native_run_owner(identity) {
         Ok(owner) => owner,
         Err(response) => return response,
@@ -512,10 +530,7 @@ pub(super) async fn read_with_native_auth(
             return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
         }
         Ok(MemberDirectoryNativeAccess::Forbidden) => {
-            return json_error(
-                StatusCode::FORBIDDEN,
-                native_run_forbidden_message(identity),
-            );
+            return json_error(StatusCode::FORBIDDEN, forbidden_message);
         }
         Err(error) => return db_error(error),
     }

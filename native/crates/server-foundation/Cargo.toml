@@ -51,4 +51,5 @@ xmlparser = "0.13.6"
 zip = { version = "4.6", default-features = false }
 
 [dev-dependencies]
+flate2 = "1.1"
 tempfile = "3.23"
