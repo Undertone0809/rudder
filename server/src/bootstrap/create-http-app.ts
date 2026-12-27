@@ -145,7 +145,7 @@ export async function createHttpApp(
   };
   if (rustFoundationBridge.requiresStartup) {
     try {
-      await rustFoundationBridge.start();
+      await rustFoundationBridge.start(opts.reconcileStartupWorkspaceServices);
     } catch (error) {
       return rollbackStartup(error);
     }

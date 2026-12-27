@@ -62,6 +62,7 @@ export interface RudderAppOptions {
   rustProjectGoalSetMode?: RustFoundationMode;
   rustFoundationBinaryPath?: string;
   rustFoundationActorEnvelopeKey?: string;
+  reconcileStartupWorkspaceServices?: boolean;
   /** Explicit private authorization adapter for the public Actix ingress. */
   rustPublicIngressAuthKey?: string;
   rustPublicIngress?: RustPublicIngressOptions;
