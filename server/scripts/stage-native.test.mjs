@@ -6,8 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { stageAnalyticsCollectorHostExecutable } from "../resources/postinstall-native-mode.mjs";
 import {
   FOUNDATION_TARGETS,
+  analyticsCollectorBinaryName,
   checkPackagedFoundationArtifacts,
   foundationBinaryName,
   migrationApplyBinaryName,
@@ -57,6 +59,7 @@ function makeArtifactRoot(targets = Object.keys(FOUNDATION_TARGETS)) {
     writeFileSync(path.join(dir, processHostBinaryName(target)), fakeBinary(target), { mode: 0o600 });
     writeFileSync(path.join(dir, postgresOwnerBinaryName(target)), fakeBinary(target), { mode: 0o600 });
     writeFileSync(path.join(dir, nativeMcpBinaryName(target)), fakeBinary(target), { mode: 0o600 });
+    writeFileSync(path.join(dir, analyticsCollectorBinaryName(target)), fakeBinary(target), { mode: 0o600 });
   }
   return root;
 }
@@ -89,6 +92,7 @@ test("CI produces every native executable required by server artifact staging", 
     processHostBinaryName(target),
     postgresOwnerBinaryName(target),
     nativeMcpBinaryName(target),
+    analyticsCollectorBinaryName(target),
   ]) {
     assert.ok(requested.has(binary), `CI does not build required executable ${binary}`);
     assert.ok(
@@ -136,6 +140,7 @@ test("stages all required payloads into the generic server resource path", async
       assert.deepEqual(readFileSync(postgresOwnerPath), fakeBinary(target));
       const nativeMcpPath = path.join(resourcesDir, "native", target, nativeMcpBinaryName(target));
       assert.deepEqual(readFileSync(nativeMcpPath), fakeBinary(target));
+      assert.deepEqual(readFileSync(path.join(resourcesDir, "native", target, analyticsCollectorBinaryName(target))), fakeBinary(target));
       if (process.platform !== "win32") assert.notEqual(statSync(destination).mode & 0o111, 0);
     }
   } finally {
@@ -189,7 +194,7 @@ test("replaces a staged executable without changing bytes seen by an existing re
     assert.deepEqual(readFileSync(destinationPath), replacementBytes);
     assert.deepEqual(await previousReader.readFile(), previousBytes);
     if (process.platform !== "win32") assert.notEqual(statSync(destinationPath).ino, previousStat.ino);
-     assert.deepEqual(readdirSync(path.dirname(destinationPath)).sort(), [foundationBinaryName(target), migrationPreflightBinaryName(target), migrationApplyBinaryName(target), processHostBinaryName(target), postgresOwnerBinaryName(target), nativeMcpBinaryName(target)].sort());
+     assert.deepEqual(readdirSync(path.dirname(destinationPath)).sort(), [foundationBinaryName(target), migrationPreflightBinaryName(target), migrationApplyBinaryName(target), processHostBinaryName(target), postgresOwnerBinaryName(target), nativeMcpBinaryName(target), analyticsCollectorBinaryName(target)].sort());
 
     writeFileSync(sourcePath, Buffer.from("invalid replacement"));
     await assert.rejects(stageFoundationArtifacts({ artifactDir, resourcesDir, targets: [target] }), /Unrecognized/u);
@@ -208,7 +213,7 @@ test("validates every artifact before writing any package payload", async () => 
   mkdirSync(path.dirname(sentinel), { recursive: true });
   writeFileSync(sentinel, "preserve");
   try {
-    await assert.rejects(stageFoundationArtifacts({ artifactDir, resourcesDir }), /(rudder-server-foundation|rudder-process-host|rudder-native)\.exe/u);
+    await assert.rejects(stageFoundationArtifacts({ artifactDir, resourcesDir }), /(rudder-server-foundation|rudder-process-host|rudder-native|rudder-product-analytics-collector)\.exe/u);
     assert.equal(readFileSync(sentinel, "utf8"), "preserve");
     assert.deepEqual(requireNativeTargets(resourcesDir), []);
   } finally {
@@ -261,9 +266,13 @@ test("keeps all required payloads in the server npm package without adding insta
       files: packageManifest.files,
     }));
     await stageFoundationArtifacts({ artifactDir, resourcesDir: path.join(packageDir, "resources") });
-    for (const script of ["postinstall-native-mode.mjs", "postinstall-postgres-compat.mjs"]) {
-      copyFileSync(path.join(serverRoot, "resources", script), path.join(packageDir, "resources", script));
+    for (const entry of [".npmignore", "postinstall-native-mode.mjs", "postinstall-postgres-compat.mjs"]) {
+      copyFileSync(path.join(serverRoot, "resources", entry), path.join(packageDir, "resources", entry));
     }
+    const aliasDir = path.join(packageDir, "resources", "native", "bin");
+    mkdirSync(aliasDir);
+    writeFileSync(path.join(aliasDir, analyticsCollectorBinaryName("x86_64-unknown-linux-gnu")), "preseeded host alias");
+    writeFileSync(path.join(aliasDir, analyticsCollectorBinaryName("x86_64-pc-windows-msvc")), "preseeded foreign alias");
     const result = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json"], {
       cwd: packageDir,
       encoding: "utf8",
@@ -272,6 +281,7 @@ test("keeps all required payloads in the server npm package without adding insta
     const packagedPaths = new Set(result.files.map(({ path: filename }) => filename));
     assert.ok(packagedPaths.has("resources/postinstall-native-mode.mjs"));
     assert.ok(packagedPaths.has("resources/postinstall-postgres-compat.mjs"));
+    assert.ok(![...packagedPaths].some((filename) => filename.startsWith("resources/native/bin/")));
     for (const target of Object.keys(FOUNDATION_TARGETS)) {
       const filename = `resources/native/${target}/${foundationBinaryName(target)}`;
       assert.ok(packagedPaths.has(filename));
@@ -280,6 +290,7 @@ test("keeps all required payloads in the server npm package without adding insta
       assert.ok(packagedPaths.has(`resources/native/${target}/${processHostBinaryName(target)}`));
       assert.ok(packagedPaths.has(`resources/native/${target}/${postgresOwnerBinaryName(target)}`));
       assert.ok(packagedPaths.has(`resources/native/${target}/${nativeMcpBinaryName(target)}`));
+      assert.ok(packagedPaths.has(`resources/native/${target}/${analyticsCollectorBinaryName(target)}`));
       if (process.platform !== "win32") {
         const entry = result.files.find(({ path: packagedPath }) => packagedPath === filename);
         assert.notEqual(entry.mode & 0o111, 0);
@@ -288,6 +299,35 @@ test("keeps all required payloads in the server npm package without adding insta
   } finally {
     rmSync(artifactDir, { recursive: true, force: true });
     rmSync(packageDir, { recursive: true, force: true });
+  }
+});
+
+test("replaces a stale analytics alias with the selected Desktop payload and removes it when that payload is missing", () => {
+  const resourcesDir = mkdtempSync(path.join(os.tmpdir(), "rudder-collector-alias-"));
+  try {
+    const target = "aarch64-pc-windows-msvc";
+    const filename = analyticsCollectorBinaryName(target);
+    const nativeDir = path.join(resourcesDir, "native");
+    const stagedDir = path.join(nativeDir, target);
+    const binDir = path.join(nativeDir, "bin");
+    mkdirSync(stagedDir, { recursive: true });
+    mkdirSync(binDir);
+    const alias = path.join(binDir, filename);
+    const source = path.join(stagedDir, filename);
+    writeFileSync(alias, fakeBinary("x86_64-pc-windows-msvc"));
+    writeFileSync(path.join(binDir, analyticsCollectorBinaryName("x86_64-unknown-linux-gnu")), "foreign alias");
+    writeFileSync(source, fakeBinary(target));
+
+    const options = { resourcesDir, platform: "win32", arch: "arm64" };
+    stageAnalyticsCollectorHostExecutable(options);
+    assert.deepEqual(readdirSync(binDir), [filename]);
+    assert.deepEqual(readFileSync(alias), fakeBinary(target));
+
+    rmSync(source);
+    stageAnalyticsCollectorHostExecutable(options);
+    assert.deepEqual(readdirSync(binDir), []);
+  } finally {
+    rmSync(resourcesDir, { recursive: true, force: true });
   }
 });
 
@@ -317,13 +357,15 @@ test("restores a normalized native mode through a real npm tarball install lifec
     writeFileSync(path.join(packageRoot, "resources", postgresOwnerRelativePath), fakeBinary(target), { mode: 0o644 });
     const nativeMcpRelativePath = path.join("native", target, nativeMcpBinaryName(target));
     writeFileSync(path.join(packageRoot, "resources", nativeMcpRelativePath), fakeBinary(target), { mode: 0o644 });
-    for (const script of ["postinstall-native-mode.mjs", "postinstall-postgres-compat.mjs"]) {
-      copyFileSync(path.join(serverRoot, "resources", script), path.join(packageRoot, "resources", script));
+    const analyticsRelativePath = path.join("native", target, analyticsCollectorBinaryName(target));
+    writeFileSync(path.join(packageRoot, "resources", analyticsRelativePath), fakeBinary(target), { mode: 0o644 });
+    for (const entry of [".npmignore", "postinstall-native-mode.mjs", "postinstall-postgres-compat.mjs"]) {
+      copyFileSync(path.join(serverRoot, "resources", entry), path.join(packageRoot, "resources", entry));
     }
     writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({
       name: packageManifest.name,
       version: packageManifest.version,
-      files: ["resources"],
+      files: packageManifest.files,
       // Isolate native mode restoration; the PostgreSQL repair lifecycle is
       // covered by runtime-embedded-postgres.test-node.mjs with real consumers.
       scripts: { postinstall: "node resources/postinstall-native-mode.mjs" },
@@ -365,6 +407,11 @@ test("restores a normalized native mode through a real npm tarball install lifec
     assert.notEqual(statSync(installedPostgresOwner).mode & 0o111, 0, "postinstall did not restore PostgreSQL owner executable mode");
     const installedNativeMcp = path.join(installPrefix, "node_modules", "@rudderhq", "server", "resources", nativeMcpRelativePath);
     assert.notEqual(statSync(installedNativeMcp).mode & 0o111, 0, "postinstall did not restore native MCP executable mode");
+    const installedAnalytics = path.join(installPrefix, "node_modules", "@rudderhq", "server", "resources", analyticsRelativePath);
+    assert.notEqual(statSync(installedAnalytics).mode & 0o111, 0, "postinstall did not restore analytics collector executable mode");
+    const direct = path.join(path.dirname(installedAnalytics), "..", "bin", analyticsCollectorBinaryName(target));
+    assert.deepEqual(readFileSync(direct), readFileSync(installedAnalytics));
+    assert.notEqual(statSync(direct).mode & 0o111, 0);
   } finally {
     rmSync(fixtureRoot, { recursive: true, force: true });
   }

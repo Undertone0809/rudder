@@ -16,12 +16,12 @@ related_code:
   - packages/identity-db/src/product-analytics-consent.ts
   - packages/identity-db/src/schema.ts
   - server/src/services/product-analytics.ts
-  - server/src/services/product-analytics-collector.ts
+  - native/crates/product-analytics-collector-core/src/db.rs
   - server/src/routes/product-analytics.ts
-  - server/src/routes/product-analytics-collector.ts
-  - server/src/product-analytics-collector-config.ts
-  - server/src/routes/product-analytics-collector-report.ts
-  - server/src/services/product-analytics-collector-maintenance.ts
+  - native/crates/product-analytics-collector-core/src/http.rs
+  - native/crates/product-analytics-collector-core/src/config.rs
+  - native/crates/product-analytics-collector-core/src/report.rs
+  - native/crates/product-analytics-collector-core/src/maintenance.rs
   - server/src/routes/instance-settings.ts
   - desktop/src/product-analytics-telemetry.ts
   - desktop/src/product-analytics-uploader.ts
@@ -31,9 +31,9 @@ related_code:
   - ui/src/lib/settings-prefetch.ts
 related_tests:
   - server/src/services/product-analytics.test.ts
-  - server/src/services/product-analytics-collector.test.ts
+  - native/crates/product-analytics-collector-core/tests/first_observed_event_migration.rs
   - server/src/__tests__/product-analytics-routes.test.ts
-  - server/src/__tests__/product-analytics-collector-routes.test.ts
+  - native/bins/rudder-product-analytics-collector/tests/process_entry.rs
   - desktop/src/product-analytics-telemetry.test.ts
   - desktop/src/product-analytics-uploader.test.ts
   - ui/src/pages/InstancePrivacyTelemetrySettings.test.tsx
