@@ -109,7 +109,7 @@ rudder start --server-only
 
 ### Develop Rudder
 
-Install Node.js 20+, the repository's pinned pnpm and a Rust toolchain with
+Install Node.js 20+, the repository's pinned pnpm and Rust 1.94.1 or newer with
 2024 edition support.
 
 ```bash
