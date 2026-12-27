@@ -70,10 +70,9 @@ exact page. Do not crawl or load the whole site for a narrow question.
 
 ### Local Rudder Checkout
 
-Follow the checkout's `AGENTS.md`, then use `doc/README.md` to choose the
-documentation layer: `docs/` for public user guidance, `doc/plans/` for design
-proposals, `doc/engineering/` for contributor detail, and
-source and tests for exact implementation. Search the owning area narrowly and
+Check `README.md` for setup and `CONTRIBUTING.md` for development guidance.
+Use `docs/` for public user guidance and source and tests for exact implementation.
+Search the owning area narrowly and
 cite local paths and line numbers when supported. For backend behavior, trace
 the public entry through the Rust and transport layers. A listener alone does
 not establish where the decision is made.
@@ -144,8 +143,7 @@ Read only the reference needed for the request:
 6. [Organization skills](references/organization-skills.md) — discover,
    import, inspect, enable, and synchronize organization or agent skills.
 7. [Source map](references/source-map.md) — stable official documentation,
-   proposal, engineering, implementation, test, release, and search
-   routes.
+   contributor guidance, implementation, tests, releases, and search routes.
 
 ## Security And Bounded Use
 
@@ -159,8 +157,6 @@ Read only the reference needed for the request:
   releases and tags. Follow stricter host policy when it applies.
 - Preserve organization and workspace boundaries. Do not use documentation
   lookup to expose private resources or cross organization scope.
-- Code and tests establish current behavior. Proposals record design decisions;
-  the retired `doc/product/` registry is historical reference, not an approval gate.
 - A docs-only question does not authorize mutations. If the user also asks for
   an action, apply the normal authorization and safety rules to that action.
 

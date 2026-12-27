@@ -35,9 +35,10 @@ const PATH_RULES = [
   ["identity", (file) => file.startsWith("identity/") || file.startsWith("packages/identity/")],
   ["e2e", (file) => file.startsWith("tests/e2e/") || file.startsWith("tests/release-smoke/")],
   ["authority-policy", (file) =>
-    file === "scripts/rust-backend-authority-inventory.mjs"
+    file === "scripts/rust-backend-authority-inventory.json"
+      || file === "scripts/rust-backend-authority-inventory.mjs"
       || file === "scripts/rust-backend-authority-inventory.test.mjs"],
-  ["docs", (file) => file.startsWith("docs/") || file.startsWith("doc/") || DOCS_TOOL_PATHS.has(file)
+  ["docs", (file) => file.startsWith("docs/") || DOCS_TOOL_PATHS.has(file)
     || /(?:^|\/)(?:README|CHANGELOG)(?:\.|$)/i.test(file)],
 ];
 

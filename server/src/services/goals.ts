@@ -6,10 +6,6 @@
  *   a Goal into an achieved result by patching a legacy status column.
  * - Legacy hierarchy columns remain readable for existing issue/project links,
  *   but canonical Goals are top-level drafts with an explicit Owner and Plan.
- *
- * Traceability:
- * - doc/plans/2026-08-04-goal-system-refactor.md
- * - doc/product/domains/organizations-and-goals/goals-and-projects.md
  */
 import type { Db } from "@rudderhq/db";
 import {

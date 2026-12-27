@@ -1,14 +1,12 @@
 # Rudder Documentation And Source Map
 
 Use this map to choose a narrow evidence route. It describes stable domains and
-directories rather than an exhaustive page list. Follow the current checkout's
-`AGENTS.md` before repository inspection.
+directories. For local setup and contribution guidance, start with `README.md`
+and `CONTRIBUTING.md`.
 
 ## Section Map
 
 - [Official public documentation](#official-public-documentation)
-- [Design proposals](#design-proposals)
-- [Contributor and engineering documentation](#contributor-and-engineering-documentation)
 - [Implementation and tests](#implementation-and-tests)
 - [Official remote source and version history](#official-remote-source-and-version-history)
 - [Bundled offline references](#bundled-offline-references)
@@ -50,34 +48,6 @@ Other lookup pages are similarly narrow:
 | Deployment trust, credentials, Browser, and platform behavior | `https://docs.rudderhq.dev/reference/permissions-and-platforms` | `https://docs.rudderhq.dev/zh/reference/permissions-and-platforms` |
 | Windows Desktop release signing policy | `https://docs.rudderhq.dev/reference/code-signing-policy` | `https://docs.rudderhq.dev/zh/reference/code-signing-policy` |
 | Local data and optional service privacy | `https://docs.rudderhq.dev/reference/privacy` | `https://docs.rudderhq.dev/zh/reference/privacy` |
-
-## Design Proposals
-
-Use `doc/plans/` for proposed designs and decision history. Verify current
-behavior against implementation and tests; a proposal is not evidence that a
-feature shipped. The old `doc/product/` registry, domains, workflows, and surface
-maps are historical reference only. They require no synchronization or approval.
-
-## Contributor And Engineering Documentation
-
-- Route selector: `doc/README.md`
-- Development: `doc/engineering/DEVELOPING.md`
-- Backend ownership and migration: `doc/engineering/BACKEND_ARCHITECTURE.md`
-- CLI: `doc/engineering/CLI.md`
-- Database: `doc/engineering/DATABASE.md`
-- Deployment modes: `doc/engineering/DEPLOYMENT-MODES.md`
-- Desktop and packaging: `doc/engineering/DESKTOP.md`
-- Design: `doc/engineering/DESIGN.md`
-- Releases and publishing: `doc/engineering/RELEASING.md` and
-  `doc/engineering/PUBLISHING.md`
-- Plugin contracts: `doc/engineering/PLUGIN_AUTHORING_GUIDE.md` and
-  `doc/engineering/PLUGIN_RUNTIME_CONTRACT.md`
-- Dated decisions and proposals: `doc/plans/`
-- Historical archaeology only: `doc/archive/`
-
-Contributor docs own build, operation, packaging, and architecture guidance.
-Plans explain decisions in time; archived documents are not current behavior
-contracts.
 
 ## Implementation And Tests
 

@@ -4,7 +4,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["APPROVAL.GOVERNED.ACTIONS.001"],
     "expected_public_path": "https://docs.rudderhq.dev/reference/approvals-budgets-activity",
     "expected_anchor": "approvals",
     "illustrative_case_sufficient": false
@@ -14,7 +13,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["BUDGET.ENFORCEMENT.001"],
     "expected_public_path": "https://docs.rudderhq.dev/reference/approvals-budgets-activity",
     "expected_anchor": "budgets-and-cost",
     "illustrative_case_sufficient": false
@@ -24,7 +22,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["ACTIVITY.AUDIT.001"],
     "expected_public_path": "https://docs.rudderhq.dev/reference/approvals-budgets-activity",
     "expected_anchor": "activity",
     "illustrative_case_sufficient": false
@@ -34,7 +31,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["RUN.INTELLIGENCE.001", "RUN.RESULT.001"],
     "expected_public_path": "https://docs.rudderhq.dev/concepts/agents",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -44,7 +40,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["DASHBOARD.SUMMARY.001"],
     "expected_public_path": "https://docs.rudderhq.dev/concepts/overview",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -54,7 +49,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["CALENDAR.SOURCE.001"],
     "expected_public_path": "https://docs.rudderhq.dev/concepts/calendar",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -64,7 +58,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["INBOX.ATTENTION.001", "MESSENGER.ATTENTION.001"],
     "expected_public_path": "https://docs.rudderhq.dev/concepts/chat-messenger",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -74,7 +67,6 @@
     "locale": "en",
     "query_mode": "legacy_compatibility",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["APPROVAL.GOVERNED.ACTIONS.001", "BUDGET.ENFORCEMENT.001", "ACTIVITY.AUDIT.001"],
     "expected_public_path": "https://docs.rudderhq.dev/reference/approvals-budgets-activity",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -84,7 +76,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["APPROVAL.GOVERNED.ACTIONS.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/reference/approvals-budgets-activity",
     "expected_anchor": "approvals",
     "illustrative_case_sufficient": false
@@ -94,7 +85,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["BUDGET.ENFORCEMENT.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/reference/approvals-budgets-activity",
     "expected_anchor": "budgets-and-cost",
     "illustrative_case_sufficient": false
@@ -104,7 +94,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["ACTIVITY.AUDIT.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/reference/approvals-budgets-activity",
     "expected_anchor": "activity",
     "illustrative_case_sufficient": false
@@ -114,7 +103,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["RUN.INTELLIGENCE.001", "RUN.RESULT.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/concepts/agents",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -124,7 +112,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["DASHBOARD.SUMMARY.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/concepts/overview",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -134,7 +121,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["CALENDAR.SOURCE.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/concepts/calendar",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -144,7 +130,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["INBOX.ATTENTION.001", "MESSENGER.ATTENTION.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/concepts/chat-messenger",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -154,7 +139,6 @@
     "locale": "zh",
     "query_mode": "legacy_compatibility",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["APPROVAL.GOVERNED.ACTIONS.001", "BUDGET.ENFORCEMENT.001", "ACTIVITY.AUDIT.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/reference/approvals-budgets-activity",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -164,7 +148,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["ISSUE.STATE.001"],
     "expected_public_path": "https://docs.rudderhq.dev/reference/issue-statuses",
     "expected_anchor": "states",
     "illustrative_case_sufficient": false
@@ -174,7 +157,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["AGENT.RUNTIME.ADAPTERS.001", "AGENT.RUNTIME.PERMISSIONS.001"],
     "expected_public_path": "https://docs.rudderhq.dev/reference/runtime-types",
     "expected_anchor": "states",
     "illustrative_case_sufficient": false
@@ -184,7 +166,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["CONTEXT.RESOURCES.001", "LIBRARY.FILES.001", "WORKSPACE.PROJECT.001", "WORKSPACE.RUN.001", "WORKSPACE.BACKUP.001"],
     "expected_public_path": "https://docs.rudderhq.dev/reference/workspace-boundaries",
     "expected_anchor": "states",
     "illustrative_case_sufficient": false
@@ -194,7 +175,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["AUTOMATION.OUTPUT.001", "AUTOMATION.RUN.001"],
     "expected_public_path": "https://docs.rudderhq.dev/reference/automation-output-routing",
     "expected_anchor": "states",
     "illustrative_case_sufficient": false
@@ -204,7 +184,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["AGENT.RUNTIME.PERMISSIONS.001", "AGENT.BROWSER.001"],
     "expected_public_path": "https://docs.rudderhq.dev/reference/permissions-and-platforms",
     "expected_anchor": "boundaries",
     "illustrative_case_sufficient": false
@@ -214,7 +193,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["ISSUE.STATE.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/reference/issue-statuses",
     "expected_anchor": "states",
     "illustrative_case_sufficient": false
@@ -224,7 +202,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["AGENT.RUNTIME.ADAPTERS.001", "AGENT.RUNTIME.PERMISSIONS.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/reference/runtime-types",
     "expected_anchor": "states",
     "illustrative_case_sufficient": false
@@ -234,7 +211,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["CONTEXT.RESOURCES.001", "LIBRARY.FILES.001", "WORKSPACE.PROJECT.001", "WORKSPACE.RUN.001", "WORKSPACE.BACKUP.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/reference/workspace-boundaries",
     "expected_anchor": "states",
     "illustrative_case_sufficient": false
@@ -244,7 +220,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["AUTOMATION.OUTPUT.001", "AUTOMATION.RUN.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/reference/automation-output-routing",
     "expected_anchor": "states",
     "illustrative_case_sufficient": false
@@ -254,7 +229,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["AGENT.RUNTIME.PERMISSIONS.001", "AGENT.BROWSER.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/reference/permissions-and-platforms",
     "expected_anchor": "boundaries",
     "illustrative_case_sufficient": false
@@ -264,7 +238,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": [],
     "expected_public_path": "https://docs.rudderhq.dev/reference/code-signing-policy",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -274,7 +247,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": [],
     "expected_public_path": "https://docs.rudderhq.dev/zh/reference/code-signing-policy",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -284,7 +256,6 @@
     "locale": "en",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["ANALYTICS.TELEMETRY.001"],
     "expected_public_path": "https://docs.rudderhq.dev/reference/privacy",
     "expected_anchor": null,
     "illustrative_case_sufficient": false
@@ -294,7 +265,6 @@
     "locale": "zh",
     "query_mode": "current",
     "expected_source_class": "official_public_docs_primary",
-    "required_contract_ids": ["ANALYTICS.TELEMETRY.001"],
     "expected_public_path": "https://docs.rudderhq.dev/zh/reference/privacy",
     "expected_anchor": null,
     "illustrative_case_sufficient": false

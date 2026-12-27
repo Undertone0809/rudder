@@ -519,9 +519,6 @@ export function organizationWorkspaceBrowserService(
    * - Renaming an Agent must not rename its canonical workspace directory.
    * - The browser should still present the latest Agent name instead of the
    *   old `workspaceKey` slug as the primary UI label.
-   *
-   * Traceability:
-   * - doc/plans/2026-04-21-agent-workspace-browser-identity-labels.md
    */
   async function decorateWorkspaceEntries(
     orgId: string,

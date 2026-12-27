@@ -630,9 +630,6 @@ export function organizationSkillService(
    *   org-managed replacement is not overwritten by refresh.
    * - Presets can come from repo-owned packages or GitHub-managed sources
    *   without changing their product meaning in the UI.
-   *
-   * Traceability:
-   * - doc/plans/2026-04-19-community-preset-skills.md
    */
   async function ensureCommunityPresetSkills(orgId: string) {
     const currentCommunityPresetKeys = COMMUNITY_PRESET_SKILL_SLUGS.map((slug) => `organization/${orgId}/${slug}`);

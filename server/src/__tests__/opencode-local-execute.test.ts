@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  checkCoreMcpFallback,
   createRuntimeSkillFixture,
   installCanonicalDesktopMcp,
   installVersionMismatchedDesktopMcp,
@@ -1728,6 +1729,15 @@ describe("opencode execute", { timeout: 20_000 }, () => {
         else process.env.RUDDER_HOME = previousRudderHome;
         await fs.rm(root, { recursive: true, force: true });
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "starts the agent without Rudder tools after core MCP preflight fails",
+    async () => {
+      await checkCoreMcpFallback<{ opencodeConfigContents: string }>("opencode_local", execute, writeFakeOpenCodeCommand, (capture) => {
+        expect(JSON.parse(capture.opencodeConfigContents).mcp ?? {}).not.toHaveProperty("rudder-tools");
+      });
     },
   );
 

@@ -44,7 +44,7 @@
 
 ## Maintenance Lessons
 
-<!-- Read doc/engineering/MAINTENANCE-LESSONS.md before requesting merge.
+<!--
   For a fix: identify the lesson and the test that failed before the correction.
   For a cleanup: identify removed responsibility/duplication and compatibility
   evidence. Do not raise debt thresholds, disable assertions, hide security

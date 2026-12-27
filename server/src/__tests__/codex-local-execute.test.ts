@@ -16,6 +16,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import {
+  checkCoreMcpFallback,
   createRuntimeSkillFixture,
   installCanonicalDesktopMcp,
   installVersionMismatchedDesktopMcp,
@@ -4952,6 +4953,16 @@ describe("codex execute", { timeout: 20_000 }, () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "starts the agent without Rudder tools after core MCP preflight fails",
+    async () => {
+      await checkCoreMcpFallback<{ codexHome: string }>("codex_local", execute, writeFakeCodexCommand, async (capture) => {
+        const config = await fs.readFile(path.join(capture.codexHome, "config.toml"), "utf8");
+        expect(config).not.toContain("[mcp_servers.rudder-tools]");
+      });
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "removes Browser skill, prompt, tools, and metadata together after a bundle mismatch",

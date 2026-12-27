@@ -1162,10 +1162,6 @@ export function buildConversationPrompt(
    * - Always-loaded sections should hold only invariant chat-scene rules.
    * - Conditional behavior such as plan mode should be injected only when active,
    *   so the runtime does not carry dormant "when X, do Y" branches in every chat.
-   *
-   * Traceability:
-   * - doc/plans/2026-04-18-chat-plan-mode.md
-   * - doc/engineering/DEVELOPING.md
    */
   return [
     systemPrompt(runtimeSource, input.conversation, resultSentinel),

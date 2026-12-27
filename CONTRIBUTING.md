@@ -6,17 +6,16 @@ Discussion first so others can weigh in on scope and tradeoffs.
 
 ## Find the right place
 
-- [Set up a development instance](doc/engineering/DEVELOPING.md#start-dev).
-  Use a separate instance for concurrent work. Preserve existing user data.
-- Start with implementation and tests for current behavior. New backend
-  business logic belongs in [Rust](doc/engineering/BACKEND_ARCHITECTURE.md).
-- Write user guides in [docs/](docs/README.md). Find engineering guidance,
-  skill ownership and decision history in the [internal index](doc/README.md).
-- For interface changes, follow the [design guide](doc/engineering/DESIGN.md).
+- Follow [Develop Rudder](README.md#develop-rudder). Keep concurrent instances
+  separate and preserve existing user data.
+- Check the implementation and tests for current behavior. Implement new
+  backend business logic in Rust under `native/`. Keep the client types,
+  database schema and API handlers in sync.
+- Write user guides in [docs/](docs/README.md). Keep English and Chinese pages paired.
+- For interface changes, check loading, error and recovery states.
 
 ## Verify the change
 
-Follow [the repository checks](AGENTS.md#7-verification-before-hand-off).
 For docs and skills, check links, frontmatter, examples and the decisions an
 Agent would make. Run the relevant validators. For a local code fix, run
 focused tests, typechecks and relevant lint or build checks.

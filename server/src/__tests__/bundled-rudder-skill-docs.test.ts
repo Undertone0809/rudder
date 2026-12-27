@@ -88,7 +88,7 @@ describe("bundled rudder docs skill", () => {
     expect(contents).toContain("https://docs.rudderhq.dev/llms.txt");
     expect(contents).toMatch(/one or two[\s\S]*official pages/);
     expect(contents).toMatch(/user's language/);
-    expect(contents).toMatch(/AGENTS\.md[\s\S]*doc\/README\.md[\s\S]*docs\/[\s\S]*doc\/plans\/[\s\S]*doc\/engineering\/[\s\S]*source and tests/);
+    expect(contents).toMatch(/CONTRIBUTING\.md[\s\S]*docs\/[\s\S]*source and tests/);
     expect(contents).toContain("https://github.com/Undertone0809/rudder");
     expect(contents).toMatch(/release tag[\s\S]*installed version/);
     expect(contents).toMatch(/default branch[\s\S]*latest development[\s\S]*not installed behavior/);
@@ -180,7 +180,7 @@ describe("bundled rudder docs skill", () => {
     );
 
     for (const required of [
-      "doc/engineering/PLUGIN_AUTHORING_GUIDE.md",
+      "https://docs.rudderhq.dev/how-to/manage-plugins",
       ".codex-plugin/plugin.json",
       "Skills",
       "MCP",
@@ -214,7 +214,7 @@ describe("bundled rudder docs skill", () => {
     );
     const localRoutes = Array.from(
       sourceMap.matchAll(
-        /`((?:cli|desktop|doc|docs|packages|server|tests|ui)\/[^`\n]*\/)`/g,
+        /`((?:cli|desktop|docs|native|packages|server|tests|ui)\/[^`\n]*\/)`/g,
       ),
       (match) => match[1],
     );
@@ -431,7 +431,6 @@ describe("bundled rudder docs skill", () => {
       locale: "en" | "zh";
       query_mode: "current" | "legacy_compatibility";
       expected_source_class: "official_public_docs_primary";
-      required_contract_ids: string[];
       expected_public_path: string;
       expected_anchor: string | null;
       illustrative_case_sufficient: false;
@@ -446,7 +445,7 @@ describe("bundled rudder docs skill", () => {
         status: string;
         urls: Record<"en" | "zh", string>;
         anchors: Record<"en" | "zh", string[]>;
-        contracts: { primary: string[]; supporting: string[] };
+        source_docs: string[];
       }>;
     };
 
@@ -457,7 +456,6 @@ describe("bundled rudder docs skill", () => {
       evals.filter((item) => item.query_mode === "legacy_compatibility").map((item) => item.locale).sort(),
     ).toEqual(["en", "zh"]);
 
-    let manifestAuthorityMatches = 0;
     for (const item of evals) {
       expect(Object.keys(item).sort()).toEqual([
         "expected_anchor",
@@ -467,7 +465,6 @@ describe("bundled rudder docs skill", () => {
         "locale",
         "query",
         "query_mode",
-        "required_contract_ids",
       ]);
       expect(item.expected_source_class).toBe("official_public_docs_primary");
       expect(item.illustrative_case_sufficient).toBe(false);
@@ -479,48 +476,16 @@ describe("bundled rudder docs skill", () => {
           candidate.status === "active" &&
           `${contentMap.base_url}${candidate.urls[item.locale]}` === item.expected_public_path,
       );
-      const declaredContracts = [
-        ...(page?.contracts.primary ?? []),
-        ...(page?.contracts.supporting ?? []),
-      ];
-      if (declaredContracts.length === 0) {
-        expect(item.required_contract_ids, item.expected_public_path).toEqual([]);
-      } else {
-        expect(item.required_contract_ids.length, item.expected_public_path).toBeGreaterThan(0);
-      }
+      expect(page?.source_docs.length, item.expected_public_path).toBeGreaterThan(0);
       if (item.expected_anchor) {
         expect(page?.anchors[item.locale] ?? [], item.expected_public_path).toContain(
           item.expected_anchor,
         );
       }
-      if (
-        page &&
-        item.required_contract_ids.every((contractId) => declaredContracts.includes(contractId))
-      ) {
-        manifestAuthorityMatches += 1;
-      }
-    }
-    expect(manifestAuthorityMatches).toBe(evals.length);
-    const workspaceContracts = [
-      "CONTEXT.RESOURCES.001",
-      "LIBRARY.FILES.001",
-      "WORKSPACE.PROJECT.001",
-      "WORKSPACE.RUN.001",
-      "WORKSPACE.BACKUP.001",
-    ];
-    const workspaceFixtures = evals.filter((item) =>
-      item.expected_public_path.endsWith("/reference/workspace-boundaries")
-    );
-    expect(workspaceFixtures).toHaveLength(2);
-    for (const fixture of workspaceFixtures) {
-      expect(fixture.required_contract_ids).toEqual(workspaceContracts);
     }
     const expectedBilingualReferencePaths = contentMap.pages
       .filter(
-        (page) =>
-          page.kind === "reference" &&
-          page.status === "active" &&
-          page.contracts.primary.length + page.contracts.supporting.length > 0,
+        (page) => page.kind === "reference" && page.status === "active",
       )
       .flatMap((page) => [
         `${contentMap.base_url}${page.urls.en}`,

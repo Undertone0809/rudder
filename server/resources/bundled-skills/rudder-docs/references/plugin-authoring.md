@@ -8,8 +8,9 @@ provide a Plugin worker SDK or extension runtime.
 
 - Confirm the requested target directory and whether the package needs Skills,
   MCP definitions, App aliases, or a combination.
-- Read `doc/engineering/PLUGIN_AUTHORING_GUIDE.md` and the current upstream
-  Codex Plugin manifest specification.
+- Check the [Plugin guide](https://docs.rudderhq.dev/how-to/manage-plugins)
+  for supported components and installation steps. For package examples in
+  a local checkout, see `server/src/services/rudder-plugins.test.ts`.
 - Keep the required manifest at `.codex-plugin/plugin.json` with a lower-case
   hyphenated name and strict semantic version.
 - Do not recreate legacy Rudder workers, jobs, webhooks, UI slots, generic

@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, "..");
-const DEFAULT_INVENTORY = "doc/plans/2026-10-16-rudder-rust-backend-authority-inventory.json";
+const DEFAULT_INVENTORY = "scripts/rust-backend-authority-inventory.json";
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 const GENERATED_OR_VENDOR_DIRS = new Set([".git", "node_modules", ".pnpm-store", "target", "dist", "build", "coverage", ".packaged", "ui-dist", ".turbo", ".next", ".cache", ".vite", ".output", "out", "vendor", "artifacts"]);
 const ROUTE_METHODS = new Set(["get", "post", "put", "patch", "delete", "options", "head", "all", "route"]);

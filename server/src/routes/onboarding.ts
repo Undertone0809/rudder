@@ -763,10 +763,6 @@ export function onboardingRoutes(db: Db, rustFoundationBridge?: RustFoundationBr
      * issue has been deliberately hidden. Return before every write so explicit
      * reseeds cannot partially modernize issue fields, project metadata,
      * Messenger membership, or read markers.
-     *
-     * Traceability:
-     * - doc/plans/2026-07-22-getting-started-onboarding-issues-simplification.md
-     * - ORG.ONBOARDING.001
      */
     const allProjectIssueRows = await db
       .select({ title: issueRows.title, hiddenAt: issueRows.hiddenAt })

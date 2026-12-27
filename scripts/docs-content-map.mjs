@@ -131,17 +131,12 @@ export function validateManifestSchema(manifest) {
       const expectedLocales = [...fileLocales].sort().join("\0");
       if ([...urlLocales].sort().join("\0") !== expectedLocales) errors.push(`${pagePath}.urls: locale keys must match files`);
       if ([...anchorLocales].sort().join("\0") !== expectedLocales) errors.push(`${pagePath}.anchors: locale keys must match files`);
-      for (const field of ["composes", "source_docs", "aliases", "example_ids"]) {
+      for (const field of ["composes", "aliases", "example_ids"]) {
         validateStringArray(errors, page[field], `${pagePath}.${field}`);
       }
+      validateStringArray(errors, page.source_docs, `${pagePath}.source_docs`, { nonempty: true });
       if (typeof page.llms !== "boolean") errors.push(`${pagePath}.llms: expected boolean`);
       validateString(errors, page.pairing_exception, `${pagePath}.pairing_exception`, { nullable: true });
-      if (!isObject(page.contracts)) {
-        errors.push(`${pagePath}.contracts: expected object`);
-      } else {
-        validateStringArray(errors, page.contracts.primary, `${pagePath}.contracts.primary`);
-        validateStringArray(errors, page.contracts.supporting, `${pagePath}.contracts.supporting`);
-      }
       validateString(errors, page.metadata_enforcement, `${pagePath}.metadata_enforcement`);
       if (typeof page.metadata_enforcement === "string" && !METADATA_ENFORCEMENT.has(page.metadata_enforcement)) {
         errors.push(`${pagePath}.metadata_enforcement: unknown value ${page.metadata_enforcement}`);
@@ -164,25 +159,7 @@ export function validateManifestSchema(manifest) {
     });
   }
 
-  if (!Array.isArray(manifest.contract_ownership)) {
-    errors.push("manifest.contract_ownership: expected array");
-  } else {
-    manifest.contract_ownership.forEach((ownership, index) => {
-      const itemPath = `manifest.contract_ownership[${index}]`;
-      if (!isObject(ownership)) {
-        errors.push(`${itemPath}: expected object`);
-        return;
-      }
-      validateString(errors, ownership.id, `${itemPath}.id`);
-      if (!new Set(["public", "internal_only"]).has(ownership.visibility)) errors.push(`${itemPath}.visibility: expected public or internal_only`);
-      if (ownership.visibility === "public") {
-        validateString(errors, ownership.primary_page, `${itemPath}.primary_page`);
-        validateStringArray(errors, ownership.supporting_pages, `${itemPath}.supporting_pages`);
-      } else if (ownership.visibility === "internal_only") {
-        validateString(errors, ownership.reason, `${itemPath}.reason`);
-      }
-    });
-  }
+  validateStringArray(errors, manifest.zh_ui_labels, "manifest.zh_ui_labels", { nonempty: true });
 
   if (!Array.isArray(manifest.redirects)) {
     errors.push("manifest.redirects: expected array");
@@ -630,40 +607,12 @@ function routeForNavEntry(entry) {
   return `/${entry}`;
 }
 
-function collectRegistryIds(root) {
-  const source = fs.readFileSync(path.join(root, "doc/product/registry.yml"), "utf8");
-  return new Set([...source.matchAll(/^  ([A-Z][A-Z0-9_.]+):$/gm)].map((match) => match[1]));
-}
-
-function registryContractDocs(root) {
-  const registryPath = path.join(root, "doc/product/registry.yml");
-  if (!fs.existsSync(registryPath)) return new Map();
-  const result = new Map();
-  let contractId = null;
-  let readingDocs = false;
-  for (const line of fs.readFileSync(registryPath, "utf8").split(/\r?\n/u)) {
-    const contractMatch = line.match(/^  ([A-Z][A-Z0-9_.]+):\s*$/u);
-    if (contractMatch) {
-      contractId = contractMatch[1];
-      readingDocs = false;
-      result.set(contractId, []);
-      continue;
-    }
-    if (!contractId) continue;
-    if (/^    docs:\s*$/u.test(line)) {
-      readingDocs = true;
-      continue;
-    }
-    if (readingDocs) {
-      const docMatch = line.match(/^      -\s+(.+?)\s*$/u);
-      if (docMatch) {
-        result.get(contractId).push(docMatch[1].replace(/^(?:"(.*)"|'(.*)')$/u, "$1$2"));
-        continue;
-      }
-    }
-    if (/^    \S/u.test(line)) readingDocs = false;
-  }
-  return result;
+function isRepositoryFile(root, file) {
+  if (path.isAbsolute(file) || file.split(/[\\/]/u).includes("..")) return false;
+  const absolute = path.resolve(root, file);
+  if (!fs.statSync(absolute, { throwIfNoEntry: false })?.isFile()) return false;
+  const relative = path.relative(fs.realpathSync(root), fs.realpathSync(absolute));
+  return !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 function headingAnchor(text) {
@@ -904,7 +853,6 @@ function canCollectSemanticErrors(manifest) {
     || !Array.isArray(manifest.redirect_policy.legacy_host_redirects)
     || !Array.isArray(manifest.pages)
     || !Array.isArray(manifest.transitional_files)
-    || !Array.isArray(manifest.contract_ownership)
     || !Array.isArray(manifest.redirects)
     || !Array.isArray(manifest.examples)) return false;
 
@@ -918,15 +866,10 @@ function canCollectSemanticErrors(manifest) {
       && isStringArray(page.composes)
       && isStringArray(page.source_docs)
       && isStringArray(page.aliases)
-      && isStringArray(page.example_ids)
-      && isObject(page.contracts)
-      && isStringArray(page.contracts.primary)
-      && isStringArray(page.contracts.supporting))
+      && isStringArray(page.example_ids))
     && manifest.transitional_files.every((item) => isObject(item)
       && isStringArray(item.files)
       && typeof item.replacement_page === "string")
-    && manifest.contract_ownership.every((ownership) => isObject(ownership)
-      && (ownership.visibility !== "public" || isStringArray(ownership.supporting_pages)))
     && manifest.redirects.every((redirect) => isObject(redirect)
       && isStringArray(redirect.targets))
     && manifest.examples.every((example) => isObject(example)
@@ -941,23 +884,19 @@ export function collectIntegrityErrors({ root = REPO_ROOT, manifest = loadManife
   const pageIds = new Set();
   const urlOwners = new Map();
   const exampleIds = new Set(manifest.examples.map((example) => example.id));
-  const registryIds = collectRegistryIds(root);
   const active = activePages(manifest);
 
   for (const page of manifest.pages) {
     if (pageIds.has(page.id)) errors.push(`duplicate page id: ${page.id}`);
     pageIds.add(page.id);
-    for (const field of ["kind", "user_job", "status", "files", "urls", "anchors", "composes", "source_docs", "llms", "aliases", "example_ids", "contracts"]) {
+    for (const field of ["kind", "user_job", "status", "files", "urls", "anchors", "composes", "source_docs", "llms", "aliases", "example_ids"]) {
       if (!(field in page)) errors.push(`${page.id}: missing ${field}`);
     }
     for (const exampleId of page.example_ids ?? []) {
       if (!exampleIds.has(exampleId)) errors.push(`${page.id}: unknown example ${exampleId}`);
     }
     for (const sourceDoc of page.source_docs ?? []) {
-      if (!fs.existsSync(path.join(root, sourceDoc))) errors.push(`${page.id}: missing source document ${sourceDoc}`);
-    }
-    for (const contractId of [...(page.contracts.primary ?? []), ...(page.contracts.supporting ?? [])]) {
-      if (!registryIds.has(contractId)) errors.push(`${page.id}: unknown product contract ${contractId}`);
+      if (!isRepositoryFile(root, sourceDoc)) errors.push(`${page.id}: expected a source file in this repository: ${sourceDoc}`);
     }
     if (!["active", "transitional_active"].includes(page.status)) continue;
     const locales = Object.keys(page.files);
@@ -1014,39 +953,6 @@ export function collectIntegrityErrors({ root = REPO_ROOT, manifest = loadManife
       errors.push(`transitional_files[${index}]: unknown replacement page ${transition.replacement_page}`);
     } else if (!["active", "transitional_active"].includes(replacement.status)) {
       errors.push(`transitional_files[${index}]: replacement page ${transition.replacement_page} must be active or transitional_active`);
-    }
-  }
-
-  const publicOwners = new Map();
-  for (const ownership of manifest.contract_ownership) {
-    if (!registryIds.has(ownership.id)) errors.push(`unknown product contract: ${ownership.id}`);
-    if (ownership.visibility === "internal_only") {
-      if (!ownership.reason) errors.push(`${ownership.id}: internal_only requires reason`);
-      if (ownership.primary_page) errors.push(`${ownership.id}: internal_only cannot have a public primary_page`);
-      continue;
-    }
-    const primaryPage = manifest.pages.find((page) => page.id === ownership.primary_page);
-    if (!primaryPage) {
-      errors.push(`${ownership.id}: unknown primary page ${ownership.primary_page}`);
-    } else if (!["active", "transitional_active"].includes(primaryPage.status)) {
-      errors.push(`${ownership.id}: primary page ${ownership.primary_page} must be active or transitional_active`);
-    }
-    if (publicOwners.has(ownership.id)) errors.push(`${ownership.id}: multiple primary owners`);
-    publicOwners.set(ownership.id, ownership.primary_page);
-    for (const supporting of ownership.supporting_pages ?? []) {
-      if (!pageIds.has(supporting)) errors.push(`${ownership.id}: unknown supporting page ${supporting}`);
-    }
-    const declaredPrimary = manifest.pages.filter((page) => page.contracts.primary.includes(ownership.id));
-    if (declaredPrimary.length !== 1 || declaredPrimary[0].id !== ownership.primary_page) {
-      errors.push(`${ownership.id}: primary ownership does not match page declaration`);
-    }
-    const declaredSupporting = manifest.pages
-      .filter((page) => page.contracts.supporting.includes(ownership.id))
-      .map((page) => page.id)
-      .sort();
-    const ownedSupporting = [...(ownership.supporting_pages ?? [])].sort();
-    if (JSON.stringify(declaredSupporting) !== JSON.stringify(ownedSupporting)) {
-      errors.push(`${ownership.id}: supporting ownership does not match page declarations`);
     }
   }
 
@@ -1143,7 +1049,11 @@ export function collectIntegrityErrors({ root = REPO_ROOT, manifest = loadManife
     if (llms.includes(`](${manifest.base_url}${redirect.source})`)) errors.push(`alias ${redirect.source} must not appear in llms.txt`);
   }
 
+  const mappedFiles = new Set(manifest.pages.flatMap((page) => Object.values(page.files))
+    .concat(manifest.transitional_files.flatMap((item) => item.files)));
   for (const relativeFile of fs.readdirSync(path.join(root, "docs"), { recursive: true }).filter((file) => file.endsWith(".mdx"))) {
+    const file = `docs/${relativeFile.split(path.sep).join("/")}`;
+    if (!mappedFiles.has(file)) errors.push(`${file}: missing from the content map`);
     const source = fs.readFileSync(path.join(root, "docs", relativeFile), "utf8");
     if (/structured task|结构化任务/i.test(source)) errors.push(`docs/${relativeFile}: forbidden public Issue phrase`);
   }
@@ -1153,34 +1063,20 @@ export function collectIntegrityErrors({ root = REPO_ROOT, manifest = loadManife
 function contentDigest(root, paths) {
   const hash = createHash("sha256");
   for (const relativePath of [...new Set(paths)].sort()) {
-    const absolutePath = path.join(root, relativePath);
     hash.update(relativePath);
-    if (!fs.existsSync(absolutePath)) {
+    if (!isRepositoryFile(root, relativePath)) {
       hash.update("\0missing\0");
       continue;
     }
-    const stat = fs.statSync(absolutePath);
-    const files = stat.isDirectory()
-      ? fs.readdirSync(absolutePath, { recursive: true })
-        .filter((entry) => fs.statSync(path.join(absolutePath, entry)).isFile())
-        .sort()
-        .map((entry) => path.join(relativePath, entry))
-      : [relativePath];
-    for (const file of files) {
-      hash.update(file);
-      hash.update(fs.readFileSync(path.join(root, file)));
-    }
+    hash.update(fs.readFileSync(path.join(root, relativePath)));
   }
   return hash.digest("hex");
 }
 
 export function alignmentReminderRecords({ root = REPO_ROOT, manifest = loadManifest(root) } = {}) {
   const records = [];
-  const contractDocs = registryContractDocs(root);
   for (const page of activePages(manifest)) {
-    const resolvedContractDocs = [...page.contracts.primary, ...page.contracts.supporting]
-      .flatMap((contractId) => contractDocs.get(contractId) ?? []);
-    const inputs = [...Object.values(page.files), ...page.source_docs, ...resolvedContractDocs];
+    const inputs = [...Object.values(page.files), ...page.source_docs];
     const fingerprint = contentDigest(root, inputs);
     if (Object.keys(page.files).length > 1) records.push({
       reminder: `${page.id}: reviewer should compare English and Chinese counterparts`,
@@ -1190,8 +1086,8 @@ export function alignmentReminderRecords({ root = REPO_ROOT, manifest = loadMani
       reminder: `${page.id}: ${page.pairing_exception}`,
       fingerprint,
     });
-    if (page.contracts.primary.length + page.contracts.supporting.length > 0) records.push({
-      reminder: `${page.id}: reviewer should compare public facts with ${[...page.contracts.primary, ...page.contracts.supporting].join(", ")}`,
+    records.push({
+      reminder: `${page.id}: reviewer should compare public facts with ${page.source_docs.join(", ")}`,
       fingerprint,
     });
   }

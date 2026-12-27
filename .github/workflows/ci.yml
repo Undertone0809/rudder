@@ -107,6 +107,9 @@ jobs:
             git diff-tree --no-renames --no-commit-id --name-only -r "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
           fi
 
+      - name: Check public repository contents
+        run: node --test scripts/public-tree.test.mjs
+
       - name: Verify Rust backend authority inventory and ratchet
         env:
           BASE_SHA: ${{ steps.comparison.outputs.sha }}
@@ -127,8 +130,9 @@ jobs:
           else
             cp scripts/rust-backend-authority-inventory.mjs "$checker"
           fi
+          # Pass the current inventory explicitly when the trusted base predates its move.
           if grep -q 'reviewed_legacy_fence_changes' "$checker"; then
-            node "$checker" compare --root "$GITHUB_WORKSPACE" --compare-ref "$BASE_SHA"
+            node "$checker" compare --root "$GITHUB_WORKSPACE" --inventory scripts/rust-backend-authority-inventory.json --compare-ref "$BASE_SHA"
           else
             # One-time policy bootstrap: the base checker predates the
             # reviewed legacy-fence record. Pin and test the candidate checker
@@ -140,7 +144,7 @@ jobs:
               exit 1
             fi
             node --test scripts/rust-backend-authority-inventory.test.mjs
-            node scripts/rust-backend-authority-inventory.mjs compare --root "$GITHUB_WORKSPACE" --compare-ref "$BASE_SHA"
+            node scripts/rust-backend-authority-inventory.mjs compare --root "$GITHUB_WORKSPACE" --inventory scripts/rust-backend-authority-inventory.json --compare-ref "$BASE_SHA"
           fi
 
       - name: Test qualification routing
