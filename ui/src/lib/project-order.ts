@@ -1,69 +1,26 @@
 import type { Project } from "@rudderhq/shared";
+import { consumeStoredOrder, readSidebarOrder, sidebarOrderStorageKey, writeSidebarOrder } from "./sidebar-order-storage";
 
 export const PROJECT_ORDER_UPDATED_EVENT = "rudder:project-order-updated";
 const PROJECT_ORDER_STORAGE_PREFIX = "rudder.projectOrder";
-const ANONYMOUS_USER_ID = "anonymous";
-
-type ProjectOrderUpdatedDetail = {
-  storageKey: string;
-  orderedIds: string[];
-};
-
-function normalizeIdList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === "string" && item.length > 0);
-}
-
-function resolveUserId(userId: string | null | undefined): string {
-  if (!userId) return ANONYMOUS_USER_ID;
-  const trimmed = userId.trim();
-  return trimmed.length > 0 ? trimmed : ANONYMOUS_USER_ID;
-}
-
 export function getProjectOrderStorageKey(orgId: string, userId: string | null | undefined): string {
-  return `${PROJECT_ORDER_STORAGE_PREFIX}:${orgId}:${resolveUserId(userId)}`;
+  return sidebarOrderStorageKey(PROJECT_ORDER_STORAGE_PREFIX, orgId, userId);
 }
 
 export function readProjectOrder(storageKey: string): string[] {
   if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return [];
-    return normalizeIdList(JSON.parse(raw));
-  } catch {
-    return [];
-  }
+  return readSidebarOrder(storageKey, () => window.localStorage);
 }
 
 export function writeProjectOrder(storageKey: string, orderedIds: string[]) {
-  const normalized = normalizeIdList(orderedIds);
-  try {
-    window.localStorage.setItem(storageKey, JSON.stringify(normalized));
-  } catch {
-    // Ignore storage write failures in restricted browser contexts.
-  }
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent<ProjectOrderUpdatedDetail>(PROJECT_ORDER_UPDATED_EVENT, {
-        detail: { storageKey, orderedIds: normalized },
-      }),
-    );
-  }
+  writeSidebarOrder(storageKey, orderedIds, () => window.localStorage, PROJECT_ORDER_UPDATED_EVENT);
 }
 
 export function sortProjectsByStoredOrder(projects: Project[], orderedIds: string[]): Project[] {
   if (projects.length === 0) return [];
   if (orderedIds.length === 0) return projects;
 
-  const byId = new Map(projects.map((project) => [project.id, project]));
-  const sorted: Project[] = [];
-
-  for (const id of orderedIds) {
-    const project = byId.get(id);
-    if (!project) continue;
-    sorted.push(project);
-    byId.delete(id);
-  }
+  const { sorted, remaining: byId } = consumeStoredOrder(projects, orderedIds);
   for (const project of byId.values()) {
     sorted.push(project);
   }

@@ -23,6 +23,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs } from "@/components/ui/tabs";
 import { ToggleSwitch } from "@/components/ui/toggle-switch";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { organizationSkillsOptions } from "@/lib/query-options/organizationSkills";
 import { Link, Navigate, useBeforeUnload, useNavigate, useParams, useSearchParams } from "@/lib/router";
 import {
   getBundledRudderSkillSlug,
@@ -73,7 +75,6 @@ import { budgetsApi } from "../api/budgets";
 import { ApiError } from "../api/client";
 import { costsApi } from "../api/costs";
 import { issuesApi } from "../api/issues";
-import { organizationSkillsApi } from "../api/organizationSkills";
 import {
   ChartCard,
   IssueStatusChart,
@@ -298,11 +299,9 @@ export function AgentDetail() {
     enabled: !!resolvedCompanyId && !!resolvedAgentId && needsDashboardData,
   });
 
-  const { data: allAgents } = useQuery({
-    queryKey: queryKeys.agents.list(resolvedCompanyId!),
-    queryFn: () => agentsApi.list(resolvedCompanyId!),
-    enabled: !!resolvedCompanyId && needsDashboardData,
-  });
+  const { data: allAgents } = useQuery(
+    agentsListOptions(resolvedCompanyId!, { enabled: !!resolvedCompanyId && needsDashboardData }),
+  );
 
   const { data: budgetOverview } = useQuery({
     queryKey: queryKeys.budgets.overview(resolvedCompanyId ?? "__none__"),
@@ -1857,11 +1856,9 @@ function AgentSkillsTab({
     enabled: Boolean(orgId),
   });
 
-  const { data: organizationSkills, isLoading: organizationSkillsLoading } = useQuery({
-    queryKey: queryKeys.organizationSkills.list(orgId ?? ""),
-    queryFn: () => organizationSkillsApi.list(orgId!),
-    enabled: Boolean(orgId),
-  });
+  const { data: organizationSkills, isLoading: organizationSkillsLoading } = useQuery(
+    organizationSkillsOptions(orgId!, { enabled: Boolean(orgId) }, orgId ?? ""),
+  );
 
   if (initialDesiredSkillKeysAgentIdRef.current !== agent.id) {
     initialDesiredSkillKeysAgentIdRef.current = agent.id;

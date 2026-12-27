@@ -1,15 +1,16 @@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
 import { findIssueLabelExactMatch, normalizeIssueLabelName, pickIssueLabelColor } from "@/lib/issue-labels";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { issueLabelsOptions, issuesListOptions } from "@/lib/query-options/issues";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { Link } from "@/lib/router";
 import type { Issue } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, ChevronDown, Hexagon, ListTree, Plus, Search, Tag } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
-import { agentsApi } from "../api/agents";
-import { authApi } from "../api/auth";
 import { issuesApi } from "../api/issues";
-import { projectsApi } from "../api/projects";
 import { useDialog } from "../context/DialogContext";
 import { useOrganization } from "../context/OrganizationContext";
 import { useToast } from "../context/ToastContext";
@@ -170,26 +171,15 @@ export function IssueProperties({
   const assigneeScrollRef = useScrollbarActivityRef();
   const reviewerScrollRef = useScrollbarActivityRef();
 
-  const { data: session } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-  });
+  const { data: session } = useQuery(authSessionOptions());
   const currentUserId = session?.user?.id ?? session?.session?.userId;
   const currentUserAvatarUrl = useCurrentUserAvatar();
   const avatarForUser = (userId: string | null | undefined) =>
     userId && userId === currentUserId ? currentUserAvatarUrl : null;
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(orgId!),
-    queryFn: () => agentsApi.list(orgId!),
-    enabled: !!orgId,
-  });
+  const { data: agents } = useQuery(agentsListOptions(orgId!, { enabled: !!orgId }));
 
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(orgId!),
-    queryFn: () => projectsApi.list(orgId!),
-    enabled: !!orgId,
-  });
+  const { data: projects } = useQuery(projectsListOptions(orgId!, { enabled: !!orgId }));
   const activeProjects = useMemo(
     () => (projects ?? []).filter((p) => !p.archivedAt || p.id === issue.projectId),
     [projects, issue.projectId],
@@ -200,17 +190,9 @@ export function IssueProperties({
     userId: currentUserId,
   });
 
-  const { data: labels } = useQuery({
-    queryKey: queryKeys.issues.labels(orgId!),
-    queryFn: () => issuesApi.listLabels(orgId!),
-    enabled: !!orgId,
-  });
+  const { data: labels } = useQuery(issueLabelsOptions(orgId!, { enabled: !!orgId }));
 
-  const { data: allIssues } = useQuery({
-    queryKey: queryKeys.issues.list(orgId!),
-    queryFn: () => issuesApi.list(orgId!),
-    enabled: !!orgId,
-  });
+  const { data: allIssues } = useQuery(issuesListOptions(orgId!, { enabled: !!orgId }));
 
   const createLabel = useMutation({
     mutationFn: (data: { name: string; color: string }) => issuesApi.createLabel(orgId!, data),

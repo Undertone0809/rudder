@@ -28,6 +28,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useI18n } from "../context/I18nContext";
+import { useSettingsBreadcrumb } from "../hooks/usePageBreadcrumbs";
 
 type PageState =
   | { kind: "desktop-only" }
@@ -559,12 +560,7 @@ export function InstanceAccountSettings() {
   const { t } = useI18n();
   const { setBreadcrumbs } = useBreadcrumbs();
 
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: t("common.systemSettings") },
-      { label: t("common.profile") },
-    ]);
-  }, [setBreadcrumbs, t]);
+  useSettingsBreadcrumb(setBreadcrumbs, t, "common.profile");
 
   return (
     <SettingsPage>

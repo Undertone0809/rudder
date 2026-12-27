@@ -20,6 +20,7 @@ import {
 } from "@/components/AgentConfigForm.runtime-chain";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { intelligenceProfilesOptions } from "@/lib/query-options/orgs";
 import { queryKeys } from "@/lib/queryKeys";
 import { blockingRuntimeEnvironmentMessage } from "@/lib/runtime-models";
 import { cn } from "@/lib/utils";
@@ -168,10 +169,7 @@ function sameDraft(left: ProfileDraft | null | undefined, right: ProfileDraft | 
 
 export function OrganizationIntelligenceProfilesSettings({ orgId }: { orgId: string }) {
   const queryClient = useQueryClient();
-  const profilesQuery = useQuery({
-    queryKey: queryKeys.organizations.intelligenceProfiles(orgId),
-    queryFn: () => organizationsApi.listIntelligenceProfiles(orgId),
-  });
+  const profilesQuery = useQuery(intelligenceProfilesOptions(orgId));
   const { data: availableSecrets = [] } = useQuery({
     queryKey: queryKeys.secrets.list(orgId),
     queryFn: () => secretsApi.list(orgId),

@@ -1,5 +1,6 @@
 import { instanceSettingsApi } from "@/api/instanceSettings";
 import {
+  SettingsActionError,
   SettingsActions,
   SettingsField,
   SettingsGroup,
@@ -11,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import { instanceProfileSettingsOptions } from "@/lib/query-options/instanceSettings";
 import { SETTINGS_PREFETCH_STALE_TIME_MS } from "@/lib/settings-prefetch";
 import { OPERATOR_PROFILE_MORE_ABOUT_YOU_MAX_LENGTH } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -19,6 +21,7 @@ import { useEffect, useState } from "react";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useI18n } from "../context/I18nContext";
 import { useToast } from "../context/ToastContext";
+import { useSettingsBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { queryKeys } from "../lib/queryKeys";
 import { AccountAvatarControl, AccountSettingsSections } from "./InstanceAccountSettings";
 
@@ -58,18 +61,9 @@ export function InstanceProfileSettings() {
   const [promptCopied, setPromptCopied] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: t("common.systemSettings") },
-      { label: t("common.profile") },
-    ]);
-  }, [setBreadcrumbs, t]);
+  useSettingsBreadcrumb(setBreadcrumbs, t, "common.profile");
 
-  const profileQuery = useQuery({
-    queryKey: queryKeys.instance.profileSettings,
-    queryFn: () => instanceSettingsApi.getProfile(),
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-  });
+  const profileQuery = useQuery(instanceProfileSettingsOptions({ staleTime: SETTINGS_PREFETCH_STALE_TIME_MS }));
 
   useEffect(() => {
     if (!profileQuery.data) return;
@@ -131,11 +125,7 @@ export function InstanceProfileSettings() {
         title={t("profile.title")}
       />
 
-      {actionError ? (
-        <div className="rounded-[var(--radius-md)] border border-destructive/30 bg-destructive/8 px-4 py-3 text-sm text-destructive">
-          {actionError}
-        </div>
-      ) : null}
+      <SettingsActionError message={actionError} />
 
       {profileQuery.isLoading ? (
         <SettingsSection

@@ -2,6 +2,8 @@ import {
   Collapsible,
   CollapsibleContent,
 } from "@/components/ui/collapsible";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { NavLink, useLocation } from "@/lib/router";
 import {
   DndContext,
@@ -17,13 +19,10 @@ import type { Project } from "@rudderhq/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
-import { authApi } from "../api/auth";
-import { projectsApi } from "../api/projects";
 import { useDialog } from "../context/DialogContext";
 import { useOrganization } from "../context/OrganizationContext";
 import { useSidebar } from "../context/SidebarContext";
 import { useProjectOrder } from "../hooks/useProjectOrder";
-import { queryKeys } from "../lib/queryKeys";
 import { cn, projectRouteRef } from "../lib/utils";
 import { ProjectIcon } from "./ProjectIdentity";
 import { SidebarSectionActionButton, SidebarSectionHeader } from "./SidebarSectionHeader";
@@ -94,15 +93,10 @@ export function SidebarProjects() {
   const { isMobile, setSidebarOpen } = useSidebar();
   const location = useLocation();
 
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(selectedOrganizationId!),
-    queryFn: () => projectsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
-  const { data: session } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-  });
+  const { data: projects } = useQuery(
+    projectsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
+  const { data: session } = useQuery(authSessionOptions());
 
   const currentUserId = session?.user?.id ?? session?.session?.userId ?? null;
 

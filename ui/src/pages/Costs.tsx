@@ -12,12 +12,11 @@ import {
   type CostByProviderModel,
   type CostTrendGranularity,
   type CostTrendPoint,
-  type CostWindowSpendRow,
   type QuotaWindow,
 } from "@rudderhq/shared";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownLeft, ArrowUpRight, Clock, Coins, Database, DollarSign, ReceiptText } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from "react";
 import { budgetsApi } from "../api/budgets";
 import { costsApi } from "../api/costs";
 import { BillerSpendCard } from "../components/BillerSpendCard";
@@ -27,7 +26,7 @@ import { EmptyState } from "../components/EmptyState";
 import { FinanceBillerCard } from "../components/FinanceBillerCard";
 import { FinanceKindCard } from "../components/FinanceKindCard";
 import { PageSkeleton } from "../components/PageSkeleton";
-import { PageTabBar } from "../components/PageTabBar";
+import { PageTabBar, type PageTabItem } from "../components/PageTabBar";
 import { ProviderQuotaCard } from "../components/ProviderQuotaCard";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useDialog } from "../context/DialogContext";
@@ -77,28 +76,60 @@ function currentWeekRange(): { from: string; to: string } {
   return { from: mon.toISOString(), to: sun.toISOString() };
 }
 
-function ProviderTabLabel({ provider, rows }: { provider: string; rows: CostByProviderModel[] }) {
-  const totalTokens = rows.reduce((sum, row) => sum + summarizeTokenUsage(row).totalTokens, 0);
-  const totalCost = rows.reduce((sum, row) => sum + row.costCents, 0);
+type SpendRow = CostByProviderModel | CostByBiller;
+
+function groupSpend<K extends string, T extends Record<K, string>>(rows: T[] | undefined, key: K) {
+  const groups = new Map<string, T[]>();
+  for (const row of rows ?? []) {
+    const name = row[key];
+    const existing = groups.get(name);
+    if (existing) existing.push(row);
+    else groups.set(name, [row]);
+  }
+  return groups;
+}
+
+function weeklySpend<K extends string, T extends SpendRow & Record<K, string>>(rows: T[] | undefined, key: K) {
+  const totals = new Map<string, number>();
+  for (const row of rows ?? []) {
+    const name = row[key];
+    totals.set(name, (totals.get(name) ?? 0) + row.costCents);
+  }
+  return totals;
+}
+
+function SpendLabel({ name, tokens, cents, aggregate = false, empty = false }: {
+  name: string;
+  tokens: number;
+  cents: number;
+  aggregate?: boolean;
+  empty?: boolean;
+}) {
   return (
     <span className="flex items-center gap-1.5">
-      <span>{providerDisplayName(provider)}</span>
-      <span className="font-mono text-xs text-muted-foreground">{formatTokens(totalTokens)}</span>
-      <span className="text-xs text-muted-foreground">{formatCents(totalCost)}</span>
+      <span>{aggregate ? name : providerDisplayName(name)}</span>
+      {empty ? null : (
+        <>
+          <span className="font-mono text-xs text-muted-foreground">{formatTokens(tokens)}</span>
+          <span className="text-xs text-muted-foreground">{formatCents(cents)}</span>
+        </>
+      )}
     </span>
   );
 }
 
-function BillerTabLabel({ biller, rows }: { biller: string; rows: CostByBiller[] }) {
-  const totalTokens = rows.reduce((sum, row) => sum + summarizeTokenUsage(row).totalTokens, 0);
-  const totalCost = rows.reduce((sum, row) => sum + row.costCents, 0);
-  return (
-    <span className="flex items-center gap-1.5">
-      <span>{providerDisplayName(biller)}</span>
-      <span className="font-mono text-xs text-muted-foreground">{formatTokens(totalTokens)}</span>
-      <span className="text-xs text-muted-foreground">{formatCents(totalCost)}</span>
-    </span>
-  );
+function spendTabItems(groups: Map<string, SpendRow[]>, title: string): PageTabItem[] {
+  let totalTokens = 0;
+  let totalCost = 0;
+  const items = Array.from(groups, ([name, rows]) => {
+    const tokens = rows.reduce((sum, row) => sum + summarizeTokenUsage(row).totalTokens, 0);
+    const cents = rows.reduce((sum, row) => sum + row.costCents, 0);
+    totalTokens += tokens;
+    totalCost += cents;
+    return { value: name, label: <SpendLabel name={name} tokens={tokens} cents={cents} /> };
+  });
+  const label = <SpendLabel name={title} tokens={totalTokens} cents={totalCost} aggregate empty={!groups.size} />;
+  return [{ value: "all", label }, ...items];
 }
 
 function MetricTile({
@@ -1005,78 +1036,22 @@ export function Costs() {
     staleTime: 60_000,
   });
 
-  const byProvider = useMemo(() => {
-    const map = new Map<string, CostByProviderModel[]>();
-    for (const row of providerData ?? []) {
-      const rows = map.get(row.provider) ?? [];
-      rows.push(row);
-      map.set(row.provider, rows);
-    }
-    return map;
-  }, [providerData]);
+  const byProvider = useMemo(() => groupSpend(providerData, "provider"), [providerData]);
+  const byBiller = useMemo(() => groupSpend(billerData, "biller"), [billerData]);
+  const weekSpendByProvider = useMemo(() => weeklySpend(weekData, "provider"), [weekData]);
+  const weekSpendByBiller = useMemo(() => weeklySpend(weekBillerData, "biller"), [weekBillerData]);
+  const windowSpendByProvider = useMemo(() => groupSpend(windowData, "provider"), [windowData]);
 
-  const byBiller = useMemo(() => {
-    const map = new Map<string, CostByBiller[]>();
-    for (const row of billerData ?? []) {
-      const rows = map.get(row.biller) ?? [];
-      rows.push(row);
-      map.set(row.biller, rows);
-    }
-    return map;
-  }, [billerData]);
-
-  const weekSpendByProvider = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const row of weekData ?? []) {
-      map.set(row.provider, (map.get(row.provider) ?? 0) + row.costCents);
-    }
-    return map;
-  }, [weekData]);
-
-  const weekSpendByBiller = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const row of weekBillerData ?? []) {
-      map.set(row.biller, (map.get(row.biller) ?? 0) + row.costCents);
-    }
-    return map;
-  }, [weekBillerData]);
-
-  const windowSpendByProvider = useMemo(() => {
-    const map = new Map<string, CostWindowSpendRow[]>();
-    for (const row of windowData ?? []) {
-      const rows = map.get(row.provider) ?? [];
-      rows.push(row);
-      map.set(row.provider, rows);
-    }
-    return map;
-  }, [windowData]);
-
-  const quotaWindowsByProvider = useMemo(() => {
-    const map = new Map<string, QuotaWindow[]>();
+  const quota = useMemo(() => {
+    const windows = new Map<string, QuotaWindow[]>();
+    const errors = new Map<string, string>();
+    const sources = new Map<string, string>();
     for (const result of quotaData ?? []) {
-      if (result.ok && result.windows.length > 0) {
-        map.set(result.provider, result.windows);
-      }
+      if (result.ok && result.windows.length > 0) windows.set(result.provider, result.windows);
+      if (!result.ok && result.error) errors.set(result.provider, result.error);
+      if (typeof result.source === "string" && result.source.length > 0) sources.set(result.provider, result.source);
     }
-    return map;
-  }, [quotaData]);
-
-  const quotaErrorsByProvider = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const result of quotaData ?? []) {
-      if (!result.ok && result.error) map.set(result.provider, result.error);
-    }
-    return map;
-  }, [quotaData]);
-
-  const quotaSourcesByProvider = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const result of quotaData ?? []) {
-      if (typeof result.source === "string" && result.source.length > 0) {
-        map.set(result.provider, result.source);
-      }
-    }
-    return map;
+    return { windows, errors, sources };
   }, [quotaData]);
 
   const providers = useMemo(() => Array.from(byProvider.keys()), [byProvider]);
@@ -1094,69 +1069,8 @@ export function Costs() {
     if (effectiveBiller !== activeBiller) setActiveBiller("all");
   }, [effectiveBiller, activeBiller]);
 
-  const providerTabItems = useMemo(() => {
-    const providerKeys = Array.from(byProvider.keys());
-    const allTokens = providerKeys.reduce(
-      (sum, provider) => sum + (byProvider.get(provider)?.reduce((acc, row) => acc + summarizeTokenUsage(row).totalTokens, 0) ?? 0),
-      0,
-    );
-    const allCents = providerKeys.reduce(
-      (sum, provider) => sum + (byProvider.get(provider)?.reduce((acc, row) => acc + row.costCents, 0) ?? 0),
-      0,
-    );
-    return [
-      {
-        value: "all",
-        label: (
-          <span className="flex items-center gap-1.5">
-            <span>All providers</span>
-            {providerKeys.length > 0 ? (
-              <>
-                <span className="font-mono text-xs text-muted-foreground">{formatTokens(allTokens)}</span>
-                <span className="text-xs text-muted-foreground">{formatCents(allCents)}</span>
-              </>
-            ) : null}
-          </span>
-        ),
-      },
-      ...providerKeys.map((provider) => ({
-        value: provider,
-        label: <ProviderTabLabel provider={provider} rows={byProvider.get(provider) ?? []} />,
-      })),
-    ];
-  }, [byProvider]);
-
-  const billerTabItems = useMemo(() => {
-    const billerKeys = Array.from(byBiller.keys());
-    const allTokens = billerKeys.reduce(
-      (sum, biller) => sum + (byBiller.get(biller)?.reduce((acc, row) => acc + summarizeTokenUsage(row).totalTokens, 0) ?? 0),
-      0,
-    );
-    const allCents = billerKeys.reduce(
-      (sum, biller) => sum + (byBiller.get(biller)?.reduce((acc, row) => acc + row.costCents, 0) ?? 0),
-      0,
-    );
-    return [
-      {
-        value: "all",
-        label: (
-          <span className="flex items-center gap-1.5">
-            <span>All billers</span>
-            {billerKeys.length > 0 ? (
-              <>
-                <span className="font-mono text-xs text-muted-foreground">{formatTokens(allTokens)}</span>
-                <span className="text-xs text-muted-foreground">{formatCents(allCents)}</span>
-              </>
-            ) : null}
-          </span>
-        ),
-      },
-      ...billerKeys.map((biller) => ({
-        value: biller,
-        label: <BillerTabLabel biller={biller} rows={byBiller.get(biller) ?? []} />,
-      })),
-    ];
-  }, [byBiller]);
+  const providerTabItems = useMemo(() => spendTabItems(byProvider, "All providers"), [byProvider]);
+  const billerTabItems = useMemo(() => spendTabItems(byBiller, "All billers"), [byBiller]);
 
   const agentDistributionRows = useMemo<DistributionDatum[]>(
     () => (spendData?.byAgent ?? []).map((row) => ({
@@ -1191,6 +1105,38 @@ export function Costs() {
   const showCustomPrompt = preset === "custom" && !customReady;
   const showOverviewLoading = spendLoading && customReady;
   const overviewError = spendError ?? (effectiveTrendFilterKind === "agent" ? agentTrendError : trendError);
+
+  function spendTabs(
+    names: string[],
+    items: PageTabItem[],
+    value: string,
+    onValueChange: (value: string) => void,
+    emptyMessage: string,
+    renderCard: (name: string, key?: string) => ReactNode,
+  ) {
+    if (showCustomPrompt) {
+      return <p className="text-sm text-muted-foreground">Select a start and end date to load data.</p>;
+    }
+    return (
+      <Tabs value={value} onValueChange={onValueChange}>
+        <PageTabBar items={items} value={value} />
+        <TabsContent value="all" className="mt-4">
+          {names.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{emptyMessage}</p>
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2">
+              {names.map((name) => renderCard(name, name))}
+            </div>
+          )}
+        </TabsContent>
+        {names.map((name) => (
+          <TabsContent key={name} value={name} className="mt-4">
+            {renderCard(name)}
+          </TabsContent>
+        ))}
+      </Tabs>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -1467,109 +1413,40 @@ export function Costs() {
         </TabsContent>
 
         <TabsContent value="providers" className="mt-4 space-y-4">
-          {showCustomPrompt ? (
-            <p className="text-sm text-muted-foreground">Select a start and end date to load data.</p>
-          ) : (
-            <>
-              <Tabs value={effectiveProvider} onValueChange={setActiveProvider}>
-                <PageTabBar items={providerTabItems} value={effectiveProvider} />
-
-                <TabsContent value="all" className="mt-4">
-                  {providers.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">No cost events in this period.</p>
-                  ) : (
-                    <div className="grid gap-4 md:grid-cols-2">
-                      {providers.map((provider) => (
-                        <ProviderQuotaCard
-                          key={provider}
-                          provider={provider}
-                          rows={byProvider.get(provider) ?? []}
-                          budgetMonthlyCents={spendData?.summary.budgetCents ?? 0}
-                          totalCompanySpendCents={spendData?.summary.spendCents ?? 0}
-                          weekSpendCents={weekSpendByProvider.get(provider) ?? 0}
-                          windowRows={windowSpendByProvider.get(provider) ?? []}
-                          quotaWindows={quotaWindowsByProvider.get(provider) ?? []}
-                          quotaError={quotaErrorsByProvider.get(provider) ?? null}
-                          quotaSource={quotaSourcesByProvider.get(provider) ?? null}
-                          quotaLoading={quotaLoading}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </TabsContent>
-
-                {providers.map((provider) => (
-                  <TabsContent key={provider} value={provider} className="mt-4">
-                    <ProviderQuotaCard
-                      provider={provider}
-                      rows={byProvider.get(provider) ?? []}
-                      budgetMonthlyCents={spendData?.summary.budgetCents ?? 0}
-                      totalCompanySpendCents={spendData?.summary.spendCents ?? 0}
-                      weekSpendCents={weekSpendByProvider.get(provider) ?? 0}
-                      windowRows={windowSpendByProvider.get(provider) ?? []}
-                      quotaWindows={quotaWindowsByProvider.get(provider) ?? []}
-                      quotaError={quotaErrorsByProvider.get(provider) ?? null}
-                      quotaSource={quotaSourcesByProvider.get(provider) ?? null}
-                      quotaLoading={quotaLoading}
-                    />
-                  </TabsContent>
-                ))}
-              </Tabs>
-            </>
-          )}
+          {spendTabs(providers, providerTabItems, effectiveProvider, setActiveProvider,
+            "No cost events in this period.", (provider, key) => (
+              <ProviderQuotaCard
+                key={key}
+                provider={provider}
+                rows={byProvider.get(provider) ?? []}
+                budgetMonthlyCents={spendData?.summary.budgetCents ?? 0}
+                totalCompanySpendCents={spendData?.summary.spendCents ?? 0}
+                weekSpendCents={weekSpendByProvider.get(provider) ?? 0}
+                windowRows={windowSpendByProvider.get(provider) ?? []}
+                quotaWindows={quota.windows.get(provider) ?? []}
+                quotaError={quota.errors.get(provider) ?? null}
+                quotaSource={quota.sources.get(provider) ?? null}
+                quotaLoading={quotaLoading}
+              />
+            ))}
         </TabsContent>
 
         <TabsContent value="billers" className="mt-4 space-y-4">
-          {showCustomPrompt ? (
-            <p className="text-sm text-muted-foreground">Select a start and end date to load data.</p>
-          ) : (
-            <>
-              <Tabs value={effectiveBiller} onValueChange={setActiveBiller}>
-                <PageTabBar items={billerTabItems} value={effectiveBiller} />
-
-                <TabsContent value="all" className="mt-4">
-                  {billers.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">No billable events in this period.</p>
-                  ) : (
-                    <div className="grid gap-4 md:grid-cols-2">
-                      {billers.map((biller) => {
-                        const row = (byBiller.get(biller) ?? [])[0];
-                        if (!row) return null;
-                        const providerRows = (providerData ?? []).filter((entry) => entry.biller === biller);
-                        return (
-                          <BillerSpendCard
-                            key={biller}
-                            row={row}
-                            weekSpendCents={weekSpendByBiller.get(biller) ?? 0}
-                            budgetMonthlyCents={spendData?.summary.budgetCents ?? 0}
-                            totalCompanySpendCents={spendData?.summary.spendCents ?? 0}
-                            providerRows={providerRows}
-                          />
-                        );
-                      })}
-                    </div>
-                  )}
-                </TabsContent>
-
-                {billers.map((biller) => {
-                  const row = (byBiller.get(biller) ?? [])[0];
-                  if (!row) return null;
-                  const providerRows = (providerData ?? []).filter((entry) => entry.biller === biller);
-                  return (
-                    <TabsContent key={biller} value={biller} className="mt-4">
-                      <BillerSpendCard
-                        row={row}
-                        weekSpendCents={weekSpendByBiller.get(biller) ?? 0}
-                        budgetMonthlyCents={spendData?.summary.budgetCents ?? 0}
-                        totalCompanySpendCents={spendData?.summary.spendCents ?? 0}
-                        providerRows={providerRows}
-                      />
-                    </TabsContent>
-                  );
-                })}
-              </Tabs>
-            </>
-          )}
+          {spendTabs(billers, billerTabItems, effectiveBiller, setActiveBiller,
+            "No billable events in this period.", (biller, key) => {
+              const row = byBiller.get(biller)?.[0];
+              if (!row) return null;
+              return (
+                <BillerSpendCard
+                  key={key}
+                  row={row}
+                  weekSpendCents={weekSpendByBiller.get(biller) ?? 0}
+                  budgetMonthlyCents={spendData?.summary.budgetCents ?? 0}
+                  totalCompanySpendCents={spendData?.summary.spendCents ?? 0}
+                  providerRows={(providerData ?? []).filter((entry) => entry.biller === biller)}
+                />
+              );
+            })}
         </TabsContent>
 
         <TabsContent value="finance" className="mt-4 space-y-4">

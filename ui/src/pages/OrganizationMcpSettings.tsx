@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleSwitch } from "@/components/ui/toggle-switch";
+import { agentsListOptions } from "@/lib/query-options/agents";
 import type {
   Agent,
   CreateMcpConnection,
@@ -33,7 +34,6 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { agentsApi } from "../api/agents";
 import { managedMcpApi } from "../api/managedMcp";
 import { McpProviderIcon } from "../components/McpProviderIcon";
 import { SettingsGroup, SettingsSection } from "../components/settings/SettingsScaffold";
@@ -321,10 +321,7 @@ export function OrganizationMcpSettings({ orgId }: { orgId: string }) {
     queryKey: queryKeys.organizations.mcpProviders(orgId),
     queryFn: () => managedMcpApi.catalog(orgId),
   });
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(orgId),
-    queryFn: () => agentsApi.list(orgId),
-  });
+  const agentsQuery = useQuery(agentsListOptions(orgId));
   const connectionsQuery = useQuery({
     queryKey: queryKeys.organizations.mcpConnections(orgId),
     queryFn: () => managedMcpApi.listConnections(orgId),

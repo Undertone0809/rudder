@@ -4,6 +4,7 @@ import { Identity } from "@/components/Identity";
 import { StatusBadge } from "@/components/StatusBadge";
 import { formatAssigneeUserLabel } from "@/lib/assignees";
 import { formatPriorityLabel } from "@/lib/priorities";
+import { issueDetailOptions } from "@/lib/query-options/issues";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link } from "@/lib/router";
 import { cn, relativeTime } from "@/lib/utils";
@@ -55,12 +56,7 @@ function ChatRichReferenceCard({ reference, currentUserId, currentUserAvatarUrl 
 
 function IssueReferenceCard({ reference, currentUserId, currentUserAvatarUrl }: { reference: Extract<CardReference, { type: "issue" }>; currentUserId: string | null; currentUserAvatarUrl: string | null }) {
   const issueRef = issueReferenceKey(reference);
-  const query = useQuery({
-    queryKey: queryKeys.issues.detail(issueRef),
-    queryFn: () => issuesApi.get(issueRef),
-    retry: false,
-    enabled: Boolean(issueRef),
-  });
+  const query = useQuery(issueDetailOptions(issueRef, { retry: false, enabled: Boolean(issueRef) }));
 
   if (query.isLoading) {
     return <ReferenceFallbackCard icon="issue" title="Loading issue" detail={issueRef} tone="loading" />;
@@ -77,12 +73,7 @@ function IssueReferenceCard({ reference, currentUserId, currentUserAvatarUrl }: 
 
 function IssueCommentReferenceCard({ reference, currentUserId, currentUserAvatarUrl }: { reference: Extract<CardReference, { type: "issue_comment" }>; currentUserId: string | null; currentUserAvatarUrl: string | null }) {
   const issueRef = issueReferenceKey(reference);
-  const issueQuery = useQuery({
-    queryKey: queryKeys.issues.detail(issueRef),
-    queryFn: () => issuesApi.get(issueRef),
-    retry: false,
-    enabled: Boolean(issueRef),
-  });
+  const issueQuery = useQuery(issueDetailOptions(issueRef, { retry: false, enabled: Boolean(issueRef) }));
   const commentQuery = useQuery({
     queryKey: queryKeys.issues.comment(issueRef, reference.commentId),
     queryFn: () => issuesApi.getComment(issueRef, reference.commentId),

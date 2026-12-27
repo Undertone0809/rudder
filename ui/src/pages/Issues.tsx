@@ -1,15 +1,15 @@
 import { useCurrentUserAvatar } from "@/hooks/useCurrentUserAvatar";
 import { useIssueFollows } from "@/hooks/useIssueFollows";
+import { organizationLiveRunsOptions } from "@/lib/query-options/agent-runs";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { useLocation, useSearchParams } from "@/lib/router";
 import type { Agent, Issue, IssueSearchField, IssueStatus, Project, ReorderIssue } from "@rudderhq/shared";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleDot, Clock3, FolderKanban, PencilLine, Trash2, UserRound } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import { agentRunsApi } from "../api/agent-runs";
-import { agentsApi } from "../api/agents";
-import { authApi } from "../api/auth";
 import { issuesApi } from "../api/issues";
-import { projectsApi } from "../api/projects";
 import { EmptyState } from "../components/EmptyState";
 import { IssuesList } from "../components/IssuesList";
 import { MarkdownBody } from "../components/MarkdownBody";
@@ -318,16 +318,11 @@ export function Issues() {
     window.history.replaceState(window.history.state, "", nextUrl);
   }, [location.hash, location.pathname, location.search, searchParams]);
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
 
-  const { data: session } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-  });
+  const { data: session } = useQuery(authSessionOptions());
   const currentUserId = session?.user?.id ?? session?.session?.userId ?? null;
   const currentUserAvatarUrl = useCurrentUserAvatar();
   const [issueDraftSummaries, setIssueDraftSummaries] = useState<IssueDraftSummary[]>(() =>
@@ -348,18 +343,13 @@ export function Issues() {
     setDeletingDraftIds(nextDeletingDraftIds);
   }, []);
 
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(selectedOrganizationId!),
-    queryFn: () => projectsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: projects } = useQuery(
+    projectsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
 
-  const { data: liveRuns } = useQuery({
-    queryKey: queryKeys.liveRuns(selectedOrganizationId!),
-    queryFn: () => agentRunsApi.liveRunsForCompany(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-    refetchInterval: 5000,
-  });
+  const { data: liveRuns } = useQuery(
+    organizationLiveRunsOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId, refetchInterval: 5000 }),
+  );
 
   const liveIssueIds = useMemo(() => {
     const ids = new Set<string>();

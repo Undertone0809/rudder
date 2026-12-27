@@ -1,12 +1,12 @@
 import { Button } from "@/components/ui/button";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { healthOptions } from "@/lib/query-options/health";
 import { Link, useParams } from "@/lib/router";
 import type { AgentRuntimeType, JoinRequest } from "@rudderhq/shared";
 import { AGENT_RUNTIME_TYPES } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { accessApi } from "../api/access";
-import { authApi } from "../api/auth";
-import { healthApi } from "../api/health";
 import { adapterLabels } from "../components/agent-config-primitives";
 import { useI18n } from "../context/I18nContext";
 import { queryKeys } from "../lib/queryKeys";
@@ -42,16 +42,8 @@ export function InviteLandingPage() {
   const [result, setResult] = useState<{ kind: "bootstrap" | "join"; payload: unknown } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const healthQuery = useQuery({
-    queryKey: queryKeys.health,
-    queryFn: () => healthApi.get(),
-    retry: false,
-  });
-  const sessionQuery = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-    retry: false,
-  });
+  const healthQuery = useQuery(healthOptions({ retry: false }));
+  const sessionQuery = useQuery(authSessionOptions({ retry: false }));
   const inviteQuery = useQuery({
     queryKey: queryKeys.access.invite(token),
     queryFn: () => accessApi.getInvite(token),

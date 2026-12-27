@@ -1,9 +1,11 @@
 import { instanceSettingsApi, type ProductAnalyticsSettings } from "@/api/instanceSettings";
 import { SettingsPageSkeleton } from "@/components/settings/SettingsPageSkeleton";
 import {
+  SettingsActionError,
   SettingsField,
   SettingsGroup,
   SettingsItem,
+  settingsLoadError,
   SettingsPage,
   SettingsPageHeader,
   SettingsSection,
@@ -11,12 +13,14 @@ import {
 } from "@/components/settings/SettingsScaffold";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/context/I18nContext";
+import { instanceProductAnalyticsOptions } from "@/lib/query-options/instanceSettings";
 import { queryKeys } from "@/lib/queryKeys";
 import { formatDateTime } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Eye, ShieldCheck, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
+import { useSettingsBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { SETTINGS_PREFETCH_STALE_TIME_MS } from "../lib/settings-prefetch";
 
 function readableTimestamp(value: string | null, neverLabel: string) {
@@ -36,18 +40,9 @@ export function InstancePrivacyTelemetrySettings() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [showPayload, setShowPayload] = useState(false);
 
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: t("common.systemSettings") },
-      { label: t("common.privacyTelemetry") },
-    ]);
-  }, [setBreadcrumbs, t]);
+  useSettingsBreadcrumb(setBreadcrumbs, t, "common.privacyTelemetry");
 
-  const telemetryQuery = useQuery({
-    queryKey: queryKeys.instance.productAnalyticsSettings,
-    queryFn: () => instanceSettingsApi.getProductAnalytics(),
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-  });
+  const telemetryQuery = useQuery(instanceProductAnalyticsOptions({ staleTime: SETTINGS_PREFETCH_STALE_TIME_MS }));
   const telemetryMutation = useMutation({
     mutationFn: (mode: ProductAnalyticsSettings["mode"]) => instanceSettingsApi.updateProductAnalytics(mode),
     onSuccess: async () => {
@@ -63,13 +58,7 @@ export function InstancePrivacyTelemetrySettings() {
   });
 
   if (telemetryQuery.isLoading) return <SettingsPageSkeleton dense />;
-  if (telemetryQuery.error) {
-    return (
-      <div className="text-sm text-destructive">
-        {telemetryQuery.error instanceof Error ? telemetryQuery.error.message : t("privacyTelemetry.loadFailed")}
-      </div>
-    );
-  }
+  if (telemetryQuery.error) return settingsLoadError(telemetryQuery.error, () => t("privacyTelemetry.loadFailed"));
 
   const settings = telemetryQuery.data;
   if (!settings) return null;
@@ -88,11 +77,7 @@ export function InstancePrivacyTelemetrySettings() {
         description={t("privacyTelemetry.description")}
       />
 
-      {actionError ? (
-        <div className="rounded-[var(--radius-md)] border border-destructive/30 bg-destructive/8 px-4 py-3 text-sm text-destructive">
-          {actionError}
-        </div>
-      ) : null}
+      <SettingsActionError message={actionError} />
 
       <SettingsSection title={t("privacyTelemetry.mode.title")} description={t("privacyTelemetry.mode.description")}>
         <SettingsGroup variant="feature">

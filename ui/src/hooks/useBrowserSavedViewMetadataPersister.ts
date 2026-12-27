@@ -3,6 +3,7 @@ import {
   createBrowserSavedViewMetadataPersister,
   type BrowserSavedViewMetadata,
 } from "@/lib/browser-saved-view-metadata";
+import { messengerCustomGroupsOptions } from "@/lib/query-options/messenger";
 import { queryKeys } from "@/lib/queryKeys";
 import type { SidePanelTarget } from "@/lib/side-panel-targets";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -49,11 +50,11 @@ export function useBrowserSavedViewMetadataPersister({
       void queryClient.invalidateQueries({ queryKey: queryKeys.messenger.customGroups(orgId) });
     },
   }), [queryClient]);
-  const groupsQuery = useQuery({
-    queryKey: queryKeys.messenger.customGroups(organizationId ?? "__none__"),
-    queryFn: () => messengerApi.listCustomGroups(organizationId!),
-    enabled: Boolean(organizationId && browserTargets.length > 0),
-  });
+  const groupsQuery = useQuery(messengerCustomGroupsOptions(
+    organizationId!,
+    { enabled: Boolean(organizationId && browserTargets.length > 0) },
+    organizationId ?? "__none__",
+  ));
   const groups = useMemo(
     () => groupsQuery.data && !Array.isArray(groupsQuery.data) ? groupsQuery.data.groups : [],
     [groupsQuery.data],

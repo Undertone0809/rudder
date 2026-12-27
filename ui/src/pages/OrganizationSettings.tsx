@@ -33,6 +33,8 @@ import { invalidateMessengerThreadSummaryQueries } from "@/lib/messenger-query-c
 import { applyOrganizationPrefix, DEFAULT_ORGANIZATION_HOME_PATH, getOrganizationRouteKey } from "@/lib/organization-routes";
 import { buildOrganizationGeneralPatch } from "@/lib/organization-settings-patch";
 import { getOrganizationSettingsPath } from "@/lib/organization-settings-path";
+import { issueLabelsOptions } from "@/lib/query-options/issues";
+import { workspaceFilesOptions } from "@/lib/query-options/orgs";
 import { Link, useLocation, useNavigate } from "@/lib/router";
 import {
   clearStoredSettingsOverlayBackgroundPath,
@@ -221,12 +223,11 @@ export function OrganizationSettings() {
     });
   }, [archivedChatSearch, archivedChats]);
 
-  const labelsQuery = useQuery({
-    queryKey: queryKeys.issues.labels(viewedOrganizationId ?? "__none__"),
-    queryFn: () => issuesApi.listLabels(viewedOrganizationId!),
-    enabled: !!viewedOrganizationId,
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-  });
+  const labelsQuery = useQuery(issueLabelsOptions(
+    viewedOrganizationId!,
+    { enabled: !!viewedOrganizationId, staleTime: SETTINGS_PREFETCH_STALE_TIME_MS },
+    viewedOrganizationId ?? "__none__",
+  ));
 
   useEffect(() => {
     const nextDrafts = Object.fromEntries(
@@ -263,12 +264,12 @@ export function OrganizationSettings() {
     },
   });
 
-  const workspaceRootQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceFiles(viewedOrganizationId ?? "__none__", ""),
-    queryFn: () => organizationsApi.listWorkspaceFiles(viewedOrganizationId!, ""),
-    enabled: !!viewedOrganizationId,
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-  });
+  const workspaceRootQuery = useQuery(workspaceFilesOptions(
+    viewedOrganizationId!,
+    "",
+    { enabled: !!viewedOrganizationId, staleTime: SETTINGS_PREFETCH_STALE_TIME_MS },
+    viewedOrganizationId ?? "__none__",
+  ));
 
   const inviteMutation = useMutation({
     mutationFn: () =>

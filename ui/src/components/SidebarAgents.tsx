@@ -2,21 +2,20 @@ import {
   Collapsible,
   CollapsibleContent,
 } from "@/components/ui/collapsible";
+import { organizationLiveRunsOptions } from "@/lib/query-options/agent-runs";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { authSessionOptions } from "@/lib/query-options/auth";
 import { NavLink, useLocation } from "@/lib/router";
 import type { Agent } from "@rudderhq/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useMemo, useState } from "react";
-import { agentRunsApi } from "../api/agent-runs";
-import { agentsApi } from "../api/agents";
-import { authApi } from "../api/auth";
 import { useDialog } from "../context/DialogContext";
 import { useOrganization } from "../context/OrganizationContext";
 import { useSidebar } from "../context/SidebarContext";
 import { useAgentOrder } from "../hooks/useAgentOrder";
 import { formatSidebarAgentLabel } from "../lib/agent-labels";
 import { sidebarAgentStatusTag } from "../lib/agent-sidebar-status";
-import { queryKeys } from "../lib/queryKeys";
 import { statusBadge, statusBadgeDefault } from "../lib/status-colors";
 import { agentRouteRef, agentUrl, cn } from "../lib/utils";
 import { AgentIcon } from "./AgentIconPicker";
@@ -31,22 +30,14 @@ export function SidebarAgents() {
   const { isMobile, setSidebarOpen } = useSidebar();
   const location = useLocation();
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
-  const { data: session } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
+  const { data: session } = useQuery(authSessionOptions());
 
-  const { data: liveRuns } = useQuery({
-    queryKey: queryKeys.liveRuns(selectedOrganizationId!),
-    queryFn: () => agentRunsApi.liveRunsForCompany(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-    refetchInterval: 10_000,
-  });
+  const { data: liveRuns } = useQuery(
+    organizationLiveRunsOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId, refetchInterval: 10_000 }),
+  );
 
   const liveCountByAgent = useMemo(() => {
     const counts = new Map<string, number>();

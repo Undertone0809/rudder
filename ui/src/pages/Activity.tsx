@@ -5,13 +5,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { currentBoardAccessOptions } from "@/lib/query-options/access";
+import { agentsListOptions } from "@/lib/query-options/agents";
 import type { Agent } from "@rudderhq/shared";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { History } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { accessApi } from "../api/access";
 import { activityApi, type ActivityListFilters } from "../api/activity";
-import { agentsApi } from "../api/agents";
 import { ActivityRow } from "../components/ActivityRow";
 import { EmptyState } from "../components/EmptyState";
 import { PageSkeleton } from "../components/PageSkeleton";
@@ -19,6 +19,7 @@ import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useOrganization } from "../context/OrganizationContext";
 import { useCurrentUserAvatar } from "../hooks/useCurrentUserAvatar";
 import { useOperatorDisplayName } from "../hooks/useOperatorDisplayName";
+import { useSingleBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { queryKeys } from "../lib/queryKeys";
 
 type PrincipalFilter = "all" | "system" | `agent:${string}` | `user:${string}`;
@@ -78,9 +79,7 @@ export function Activity() {
   const [knownActivityUserIds, setKnownActivityUserIds] = useState<string[]>([]);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    setBreadcrumbs([{ label: "Activity" }]);
-  }, [setBreadcrumbs]);
+  useSingleBreadcrumb(setBreadcrumbs, "Activity");
 
   useEffect(() => {
     setKnownActivityUserIds([]);
@@ -142,17 +141,11 @@ export function Activity() {
     return () => observer.disconnect();
   }, [fetchNextPage, hasNextPage, isFetchingNextPage, data.length]);
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
 
-  const { data: currentBoardAccess } = useQuery({
-    queryKey: queryKeys.access.currentBoardAccess,
-    queryFn: () => accessApi.getCurrentBoardAccess(),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: currentBoardAccess } = useQuery(currentBoardAccessOptions({ enabled: !!selectedOrganizationId }));
 
   const agentMap = useMemo(() => {
     const map = new Map<string, Agent>();

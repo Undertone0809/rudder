@@ -1,11 +1,12 @@
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { issuesListOptions } from "@/lib/query-options/issues";
 import { Link, useLocation, useNavigate } from "@/lib/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { accessApi } from "../api/access";
 import { AGENT_RUN_LIST_DEFAULT_LIMIT, agentRunsApi } from "../api/agent-runs";
-import { agentsApi } from "../api/agents";
 import { approvalsApi } from "../api/approvals";
-import { authApi } from "../api/auth";
 import { chatsApi } from "../api/chats";
 import { ApiError } from "../api/client";
 import { dashboardApi } from "../api/dashboard";
@@ -15,6 +16,7 @@ import { EmptyState } from "../components/EmptyState";
 import { PageSkeleton } from "../components/PageSkeleton";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useOrganization } from "../context/OrganizationContext";
+import { useSingleBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { retryAgentRun } from "../lib/agent-run-retry";
 import { createIssueDetailLocationState } from "../lib/issueDetailBreadcrumb";
 import { queryKeys } from "../lib/queryKeys";
@@ -661,20 +663,13 @@ export function Inbox() {
     [location.pathname, location.search, location.hash],
   );
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
-  const { data: session } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
+  const { data: session } = useQuery(authSessionOptions());
   const currentUserId = session?.user?.id ?? session?.session?.userId ?? null;
 
-  useEffect(() => {
-    setBreadcrumbs([{ label: "Inbox" }]);
-  }, [setBreadcrumbs]);
+  useSingleBreadcrumb(setBreadcrumbs, "Inbox");
 
   useEffect(() => {
     saveLastInboxTab(tab);
@@ -724,11 +719,9 @@ export function Inbox() {
     enabled: !!selectedOrganizationId,
   });
 
-  const { data: issues, isLoading: isIssuesLoading } = useQuery({
-    queryKey: queryKeys.issues.list(selectedOrganizationId!),
-    queryFn: () => issuesApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: issues, isLoading: isIssuesLoading } = useQuery(
+    issuesListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
   const {
     data: touchedIssuesRaw = [],
     isLoading: isTouchedIssuesLoading,

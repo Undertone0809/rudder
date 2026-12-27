@@ -41,6 +41,7 @@ import {
   messengerSavedViewRoute,
   savedViewKeepInputFromSidePanelTarget,
 } from "@/lib/messenger-saved-views";
+import { messengerCustomGroupsOptions } from "@/lib/query-options/messenger";
 import { queryKeys } from "@/lib/queryKeys";
 import { useNavigate } from "@/lib/router";
 import {
@@ -541,11 +542,7 @@ function SessionBrowserKeepControl({
   const [selectedGroupId, setSelectedGroupId] = useState("");
   const [newGroupName, setNewGroupName] = useState("Saved views");
   const mutationIdsRef = useRef(new Map<string, string>());
-  const groupsQuery = useQuery({
-    queryKey: queryKeys.messenger.customGroups(organizationId),
-    queryFn: () => messengerApi.listCustomGroups(organizationId),
-    retry: false,
-  });
+  const groupsQuery = useQuery(messengerCustomGroupsOptions(organizationId, { retry: false }));
   const groups = groupsQuery.data?.groups ?? [];
 
   useEffect(() => {

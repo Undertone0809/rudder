@@ -2,8 +2,10 @@ import { instanceSettingsApi } from "@/api/instanceSettings";
 import { BrowserDataImportDialog } from "@/components/BrowserDataImportDialog";
 import { SettingsPageSkeleton } from "@/components/settings/SettingsPageSkeleton";
 import {
+  SettingsActionError,
   SettingsGroup,
   SettingsItem,
+  settingsLoadError,
   SettingsPage,
   SettingsPageHeader,
   SettingsSection,
@@ -22,12 +24,14 @@ import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useDialog } from "@/context/DialogContext";
 import { useI18n } from "@/context/I18nContext";
 import { readDesktopShell } from "@/lib/desktop-shell";
+import { instanceBrowserSettingsOptions } from "@/lib/query-options/instanceSettings";
 import { queryKeys } from "@/lib/queryKeys";
 import { SETTINGS_PREFETCH_STALE_TIME_MS } from "@/lib/settings-prefetch";
 import type { PatchInstanceBrowserSettings } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppWindow, Database, Globe2, Import, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { useSettingsBreadcrumb } from "../hooks/usePageBreadcrumbs";
 
 export function InstanceBrowserSettings() {
   const { t } = useI18n();
@@ -40,18 +44,9 @@ export function InstanceBrowserSettings() {
   const [importOpen, setImportOpen] = useState(false);
   const importTriggerRef = useRef<HTMLButtonElement | null>(null);
 
-  useEffect(() => {
-    setBreadcrumbs([
-      { label: t("common.systemSettings") },
-      { label: t("common.browser") },
-    ]);
-  }, [setBreadcrumbs, t]);
+  useSettingsBreadcrumb(setBreadcrumbs, t, "common.browser");
 
-  const browserQuery = useQuery({
-    queryKey: queryKeys.instance.browserSettings,
-    queryFn: () => instanceSettingsApi.getBrowser(),
-    staleTime: SETTINGS_PREFETCH_STALE_TIME_MS,
-  });
+  const browserQuery = useQuery(instanceBrowserSettingsOptions({ staleTime: SETTINGS_PREFETCH_STALE_TIME_MS }));
 
   const updateMutation = useMutation({
     mutationFn: (patch: PatchInstanceBrowserSettings) => instanceSettingsApi.updateBrowser(patch),
@@ -80,13 +75,7 @@ export function InstanceBrowserSettings() {
 
   if (browserQuery.isLoading) return <SettingsPageSkeleton dense />;
 
-  if (browserQuery.error) {
-    return (
-      <div className="text-sm text-destructive">
-        {browserQuery.error instanceof Error ? browserQuery.error.message : t("browser.loadFailed")}
-      </div>
-    );
-  }
+  if (browserQuery.error) return settingsLoadError(browserQuery.error, () => t("browser.loadFailed"));
 
   const settings = browserQuery.data ?? { enabled: true, openLinksIn: "built_in" as const };
   const desktopShell = readDesktopShell();
@@ -137,11 +126,7 @@ export function InstanceBrowserSettings() {
         description={t("browser.description")}
       />
 
-      {actionError ? (
-        <div role="alert" className="rounded-[var(--radius-md)] border border-destructive/30 bg-destructive/8 px-4 py-3 text-sm text-destructive">
-          {actionError}
-        </div>
-      ) : null}
+      <SettingsActionError message={actionError} role="alert" />
       {clearSucceeded ? (
         <div aria-live="polite" className="rounded-[var(--radius-md)] border border-emerald-500/25 bg-emerald-500/8 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">
           {t("browser.data.cleared")}

@@ -6,6 +6,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { workspaceFileOptions, workspaceFilesOptions } from "@/lib/query-options/orgs";
 import { useNavigate } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import {
@@ -50,6 +51,7 @@ import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useI18n } from "../context/I18nContext";
 import { useSidePanel } from "../context/SidePanelContext";
 import { useToast } from "../context/ToastContext";
+import { useSingleBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { useScrollbarActivityRef } from "../hooks/useScrollbarActivityRef";
 import { useViewedOrganization } from "../hooks/useViewedOrganization";
 import { readDesktopShell, type DesktopWorkspaceLaunchTarget } from "../lib/desktop-shell";
@@ -316,9 +318,7 @@ function OrganizationWorkspaceBrowserForOrganization({
     });
   }, [flushCurrentDraft, searchParams, selectedFilePath, setSearchParams]);
 
-  useEffect(() => {
-    setBreadcrumbs([{ label: breadcrumbLabel }]);
-  }, [breadcrumbLabel, setBreadcrumbs]);
+  useSingleBreadcrumb(setBreadcrumbs, breadcrumbLabel);
 
   const files = useWorkspaceFiles(location, selectedFilePath, {
     initialEntryPath: fastRequestedEntryPath,
@@ -412,17 +412,15 @@ function OrganizationWorkspaceBrowserForOrganization({
       }
       return;
     }
-    if (selectedFilePath) setActiveEntryPath(selectedFilePath);
-    else if (selectedSkillTreePath) setActiveEntryPath(selectedSkillTreePath);
-    else if (selectedResourcePath) setActiveEntryPath(selectedResourcePath);
-    else if (requestedDirectoryPath) setActiveEntryPath(requestedDirectoryPath);
+    const activePath = selectedFilePath || selectedSkillTreePath || selectedResourcePath || requestedDirectoryPath;
+    if (activePath) setActiveEntryPath(activePath);
   }, [libraryEntryQuery.data?.currentPath, requestedDirectoryPath, requestedDocumentId, requestedEntryId, requestedEntryPath, requestedSkillId, searchParams, selectedFilePath, selectedOrganizationSkill, selectedResourcePath, selectedSkillTreePath, setSearchParams]);
-  const agentWorkspaceEntriesQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceFiles(viewedOrganizationId ?? "__none__", "agents"),
-    queryFn: () => organizationsApi.listWorkspaceFiles(viewedOrganizationId!, "agents"),
-    enabled: !!viewedOrganizationId,
-    refetchOnWindowFocus: false,
-  });
+  const agentWorkspaceEntriesQuery = useQuery(workspaceFilesOptions(
+    viewedOrganizationId!,
+    "agents",
+    { enabled: !!viewedOrganizationId, refetchOnWindowFocus: false },
+    viewedOrganizationId ?? "__none__",
+  ));
   const agentWorkspaceEntryByName = useMemo(() => new Map(
     (agentWorkspaceEntriesQuery.data?.entries ?? [])
       .filter((entry) => entry.entityType === "agent_workspace")
@@ -442,12 +440,13 @@ function OrganizationWorkspaceBrowserForOrganization({
     [agentWorkspaceEntriesQuery.data?.entries],
   );
 
-  const fileQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceFile(viewedOrganizationId ?? "__none__", selectedFilePath ?? ""),
-    queryFn: () => organizationsApi.readWorkspaceFile(viewedOrganizationId!, selectedFilePath!),
-    enabled: !!viewedOrganizationId && !!selectedFilePath,
-    refetchOnWindowFocus: false,
-  });
+  const fileQuery = useQuery(workspaceFileOptions(
+    viewedOrganizationId!,
+    selectedFilePath!,
+    { enabled: !!viewedOrganizationId && !!selectedFilePath, refetchOnWindowFocus: false },
+    viewedOrganizationId ?? "__none__",
+    selectedFilePath ?? "",
+  ));
   const virtualSkillFileQuery = useQuery({
     queryKey: queryKeys.organizationSkills.file(
       viewedOrganizationId ?? "__none__",

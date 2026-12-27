@@ -1,7 +1,6 @@
-import { healthApi } from "@/api/health";
 import { en, type TranslationKey } from "@/i18n/locales/en";
 import { zhCN } from "@/i18n/locales/zh-CN";
-import { queryKeys } from "@/lib/queryKeys";
+import { healthOptions } from "@/lib/query-options/health";
 import type { InstanceLocale } from "@rudderhq/shared";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -42,11 +41,7 @@ export function translateMessage(locale: InstanceLocale, key: TranslationKey, pa
 }
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-  const healthQuery = useQuery({
-    queryKey: queryKeys.health,
-    queryFn: () => healthApi.get(),
-    retry: false,
-  });
+  const healthQuery = useQuery(healthOptions({ retry: false }));
 
   const locale: InstanceLocale = healthQuery.data?.uiLocale ?? "en";
 

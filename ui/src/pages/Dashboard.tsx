@@ -1,15 +1,15 @@
+import { currentBoardAccessOptions } from "@/lib/query-options/access";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { Link } from "@/lib/router";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { accessApi } from "../api/access";
 import { activityApi } from "../api/activity";
 import { agentRunsApi, type LiveRunForIssue } from "../api/agent-runs";
-import { agentsApi } from "../api/agents";
 import { costsApi } from "../api/costs";
 import { dashboardApi } from "../api/dashboard";
 import { goalsApi } from "../api/goals";
 import { issuesApi } from "../api/issues";
-import { projectsApi } from "../api/projects";
 import { EmptyState } from "../components/EmptyState";
 import { MetricCard } from "../components/MetricCard";
 import { StatusBadge } from "../components/StatusBadge";
@@ -20,6 +20,7 @@ import { useOrganization } from "../context/OrganizationContext";
 import { useCurrentUserAvatar } from "../hooks/useCurrentUserAvatar";
 import { useExperimentalGoalsEnabled } from "../hooks/useExperimentalGoalsEnabled";
 import { useOperatorDisplayName } from "../hooks/useOperatorDisplayName";
+import { useSingleBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { floorDateToMinuteIso, resolvePresetDateRange } from "../lib/date-range-cache";
 import { queryKeys } from "../lib/queryKeys";
 import { skillAnalyticsQueryOptions } from "../lib/skill-analytics-cache";
@@ -146,21 +147,13 @@ export function Dashboard() {
   const minuteTickIntervalRef = useRef<number | null>(null);
   const [minuteTick, setMinuteTick] = useState(() => floorDateToMinuteIso(new Date()));
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
 
-  const { data: currentBoardAccess } = useQuery({
-    queryKey: queryKeys.access.currentBoardAccess,
-    queryFn: () => accessApi.getCurrentBoardAccess(),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: currentBoardAccess } = useQuery(currentBoardAccessOptions({ enabled: !!selectedOrganizationId }));
 
-  useEffect(() => {
-    setBreadcrumbs([{ label: "Dashboard" }]);
-  }, [setBreadcrumbs]);
+  useSingleBreadcrumb(setBreadcrumbs, "Dashboard");
 
   const { data, isLoading, error } = useQuery({
     queryKey: queryKeys.dashboard(selectedOrganizationId!),
@@ -180,11 +173,9 @@ export function Dashboard() {
     enabled: !!selectedOrganizationId,
   });
 
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(selectedOrganizationId!),
-    queryFn: () => projectsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: projects } = useQuery(
+    projectsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
 
   const { data: goals } = useQuery({
     queryKey: queryKeys.goals.list(selectedOrganizationId!),

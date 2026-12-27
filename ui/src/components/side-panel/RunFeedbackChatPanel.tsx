@@ -1,9 +1,6 @@
 import type { TranscriptEntry } from "@/agent-runtimes";
-import { agentsApi } from "@/api/agents";
 import { chatsApi } from "@/api/chats";
 import { ApiError } from "@/api/client";
-import { healthApi } from "@/api/health";
-import { projectsApi } from "@/api/projects";
 import {
   ChatComposerContextMenu,
   ChatComposerEditor,
@@ -15,7 +12,7 @@ import {
   ChatProjectMenuContent,
   ChatProjectSelectorButton,
 } from "@/components/chat/ChatProjectSelector";
-import { ChatSendRecoveryNotice, ChatSendRecoveryProblem, type ChatSendRecovery } from "@/components/chat/ChatSendRecoveryNotice";
+import { ChatSendRecoveryNotice, SidePanelChatRecoveryStatus, type ChatSendRecovery } from "@/components/chat/ChatSendRecoveryNotice";
 import {
   DraftResponseAnnotationsPopover,
   ResponseAnnotationEditor,
@@ -36,6 +33,10 @@ import {
   validateChatResponseAnnotationState,
 } from "@/lib/chat-response-annotations";
 import { PendingChatSendAlreadyAcceptedError, preparePendingChatSendMutation } from "@/lib/chat-send-mutation-storage";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { chatDetailOptions } from "@/lib/query-options/chats";
+import { healthOptions } from "@/lib/query-options/health";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { queryKeys } from "@/lib/queryKeys";
 import { useNavigate } from "@/lib/router";
 import { consumeRunFeedbackPendingFiles } from "@/lib/run-feedback-pending-files";
@@ -403,21 +404,11 @@ export function RunFeedbackChatPanel({
     }
   }, [organizationId, target]);
 
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(organizationId),
-    queryFn: () => agentsApi.list(organizationId),
-  });
-  const projectsQuery = useQuery({
-    queryKey: queryKeys.projects.list(organizationId),
-    queryFn: () => projectsApi.list(organizationId),
-  });
-  const healthQuery = useQuery({
-    queryKey: queryKeys.health,
-    queryFn: () => healthApi.get(),
-  });
+  const agentsQuery = useQuery(agentsListOptions(organizationId));
+  const projectsQuery = useQuery(projectsListOptions(organizationId));
+  const healthQuery = useQuery(healthOptions());
   const conversationQuery = useQuery({
-    queryKey: queryKeys.chats.detail(organizationId, target.conversationId ?? "__run-feedback-draft__"),
-    queryFn: () => chatsApi.get(target.conversationId!),
+    ...chatDetailOptions(organizationId, target.conversationId!, undefined, target.conversationId ?? "__run-feedback-draft__"),
     enabled: Boolean(target.conversationId),
     retry: (failureCount, queryError) => !hasApiStatus(queryError, 404) && failureCount < 2,
   });
@@ -1320,17 +1311,7 @@ export function RunFeedbackChatPanel({
           {error ?? (target.kind === "run_feedback_chat" ? target.recoveryNotice : target.errorMessage) ?? annotationValidationError}
         </div>
       ) : null}
-      {recoveryDiscovery.checking ? (
-        <div role="status" className="px-4 pb-2 text-sm text-muted-foreground">
-          Checking the previous message before sending. Your current draft is preserved.
-        </div>
-      ) : null}
-      {recoveryDiscovery.problem ? (
-        <ChatSendRecoveryProblem message={recoveryDiscovery.problem} onRetry={recoveryDiscovery.retry} />
-      ) : null}
-      {recoveryDiscovery.completedNotice ? (
-        <div role="status" className="px-4 pb-2 text-sm text-muted-foreground">{recoveryDiscovery.completedNotice}</div>
-      ) : null}
+      <SidePanelChatRecoveryStatus {...recoveryDiscovery} />
       {activeSendRecovery ? (
         <ChatSendRecoveryNotice
           disabled={sending || stopping || stopIndeterminate}

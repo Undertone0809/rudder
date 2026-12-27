@@ -1,9 +1,6 @@
-import { accessApi } from "@/api/access";
 import { agentsApi } from "@/api/agents";
 import { approvalsApi } from "@/api/approvals";
 import { chatsApi } from "@/api/chats";
-import { issuesApi } from "@/api/issues";
-import { projectsApi } from "@/api/projects";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,6 +12,10 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useDialog } from "@/context/DialogContext";
 import { useOrganization } from "@/context/OrganizationContext";
+import { currentBoardAccessOptions } from "@/lib/query-options/access";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { issueLabelsOptions } from "@/lib/query-options/issues";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link, useNavigate, useSearchParams } from "@/lib/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -67,23 +68,17 @@ export function ApprovalDetailDialog({
     enabled: Boolean(approvalId && open),
   });
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(resolvedOrgId ?? ""),
-    queryFn: () => agentsApi.list(resolvedOrgId ?? ""),
-    enabled: Boolean(resolvedOrgId && open),
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(resolvedOrgId ?? "", { enabled: Boolean(resolvedOrgId && open) }),
+  );
 
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(resolvedOrgId ?? ""),
-    queryFn: () => projectsApi.list(resolvedOrgId ?? ""),
-    enabled: Boolean(resolvedOrgId && open),
-  });
+  const { data: projects } = useQuery(
+    projectsListOptions(resolvedOrgId ?? "", { enabled: Boolean(resolvedOrgId && open) }),
+  );
 
-  const { data: labels } = useQuery({
-    queryKey: queryKeys.issues.labels(resolvedOrgId ?? ""),
-    queryFn: () => issuesApi.listLabels(resolvedOrgId ?? ""),
-    enabled: Boolean(resolvedOrgId && open),
-  });
+  const { data: labels } = useQuery(
+    issueLabelsOptions(resolvedOrgId ?? "", { enabled: Boolean(resolvedOrgId && open) }),
+  );
 
   const payload = useMemo(
     () => (approval?.payload ?? {}) as Record<string, unknown>,
@@ -98,11 +93,7 @@ export function ApprovalDetailDialog({
     enabled: Boolean(resolvedOrgId && chatConversationId && open),
   });
 
-  const { data: currentBoardAccess } = useQuery({
-    queryKey: queryKeys.access.currentBoardAccess,
-    queryFn: () => accessApi.getCurrentBoardAccess(),
-    enabled: open,
-  });
+  const { data: currentBoardAccess } = useQuery(currentBoardAccessOptions({ enabled: open }));
   const currentBoardUserId = currentBoardAccess?.user?.id ?? currentBoardAccess?.userId ?? null;
 
   useEffect(() => {

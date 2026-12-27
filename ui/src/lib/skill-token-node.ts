@@ -3,18 +3,14 @@ import {
   addImportVisitor$,
   addLexicalNode$,
   realmPlugin,
-  type LexicalVisitor,
   type MdastImportVisitor,
 } from "@mdxeditor/editor";
 import {
-  $createParagraphNode,
-  $isElementNode,
-  TextNode,
-  type EditorConfig,
   type LexicalNode,
   type NodeKey,
   type SerializedTextNode,
 } from "lexical";
+import { HrefTokenNode, appendHrefToken, getLinkLabel, hrefTokenExportVisitor } from "./href-token-node";
 import { applySkillTokenDecoration, parseSkillReference } from "./skill-reference";
 
 export interface SerializedSkillTokenNode extends SerializedTextNode {
@@ -23,16 +19,7 @@ export interface SerializedSkillTokenNode extends SerializedTextNode {
   version: 1;
 }
 
-function getSkillLabel(node: { children: Array<{ type: string; value?: string }> }) {
-  return node.children
-    .map((child) => (child.type === "text" ? child.value : ""))
-    .join("")
-    .trim();
-}
-
-export class SkillTokenNode extends TextNode {
-  __href: string;
-
+export class SkillTokenNode extends HrefTokenNode {
   static getType(): string {
     return "skill-token";
   }
@@ -46,58 +33,15 @@ export class SkillTokenNode extends TextNode {
   }
 
   constructor(text: string, href: string, key?: NodeKey) {
-    super(text, key);
-    this.__href = href;
+    super(text, href, key);
   }
 
-  createDOM(config: EditorConfig): HTMLElement {
-    const element = super.createDOM(config);
+  protected decorate(element: HTMLElement): void {
     applySkillTokenDecoration(element, this.__href);
-    return element;
-  }
-
-  updateDOM(prevNode: this, dom: HTMLElement, config: EditorConfig): boolean {
-    const didUpdate = super.updateDOM(prevNode, dom, config);
-    applySkillTokenDecoration(dom, this.__href);
-    return didUpdate;
   }
 
   exportJSON(): SerializedSkillTokenNode {
-    return {
-      ...super.exportJSON(),
-      href: this.__href,
-      type: "skill-token",
-      version: 1,
-    };
-  }
-
-  updateFromJSON(serializedNode: SerializedSkillTokenNode): this {
-    return super
-      .updateFromJSON(serializedNode)
-      .setHref(serializedNode.href)
-      .setMode("token");
-  }
-
-  canInsertTextBefore(): boolean {
-    return false;
-  }
-
-  canInsertTextAfter(): boolean {
-    return false;
-  }
-
-  isTextEntity(): boolean {
-    return true;
-  }
-
-  getHref(): string {
-    return this.getLatest().__href;
-  }
-
-  setHref(href: string): this {
-    const writable = this.getWritable();
-    writable.__href = href;
-    return writable;
+    return this.exportTokenJSON("skill-token");
   }
 }
 
@@ -113,7 +57,7 @@ const skillTokenImportVisitor: MdastImportVisitor<any> = {
   priority: 100,
   testNode: "link",
   visitNode({ mdastNode, lexicalParent, actions }) {
-    const label = getSkillLabel(mdastNode);
+    const label = getLinkLabel(mdastNode);
     const skillReference = parseSkillReference(mdastNode.url, label);
     if (!skillReference) {
       actions.nextVisitor();
@@ -121,35 +65,11 @@ const skillTokenImportVisitor: MdastImportVisitor<any> = {
     }
 
     const skillToken = $createSkillTokenNode(skillReference.label, skillReference.href);
-    if ($isElementNode(lexicalParent)) {
-      lexicalParent.append(skillToken);
-      return;
-    }
-
-    const paragraph = $createParagraphNode();
-    paragraph.append(skillToken);
-    actions.addAndStepInto(paragraph);
+    appendHrefToken(skillToken, lexicalParent, actions);
   },
 };
 
-const skillTokenExportVisitor: LexicalVisitor = {
-  priority: 100,
-  testLexicalNode: $isSkillTokenNode,
-  visitLexicalNode({ lexicalNode, mdastParent, actions }) {
-    const skillToken = lexicalNode as SkillTokenNode;
-    actions.appendToParent(mdastParent, {
-      type: "link",
-      title: null,
-      url: skillToken.getHref(),
-      children: [
-        {
-          type: "text",
-          value: skillToken.getTextContent(),
-        },
-      ],
-    });
-  },
-};
+const skillTokenExportVisitor = hrefTokenExportVisitor(100, $isSkillTokenNode);
 
 export const skillTokenPlugin = realmPlugin({
   init(realm) {

@@ -7,6 +7,8 @@ import {
   DialogTitle
 } from "@/components/ui/dialog";
 import { Tabs } from "@/components/ui/tabs";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { instanceGeneralSettingsOptions } from "@/lib/query-options/instanceSettings";
 import {
   type HeartbeatRun,
   type HeartbeatRunEvent,
@@ -27,9 +29,7 @@ import {
 } from "react";
 import { buildTranscript, getUIAdapter } from "../agent-runtimes";
 import { agentRunsApi, type LiveRunForIssue } from "../api/agent-runs";
-import { agentsApi } from "../api/agents";
 import { chatsApi } from "../api/chats";
-import { instanceSettingsApi } from "../api/instanceSettings";
 import { CopyText } from "../components/CopyText";
 import { PageTabBar } from "../components/PageTabBar";
 import { RunTranscriptView, type TranscriptMode, type TranscriptRunAnnotationInput, type TranscriptSkillTarget } from "../components/transcript/RunTranscriptView";
@@ -103,10 +103,7 @@ export function LogViewer({
   const [transcriptMode, setTranscriptMode] = useState<TranscriptMode>("nice");
   const [activeDetailTab, setActiveDetailTab] = useState<RunDetailTab>("transcript");
   const [transcriptModalOpen, setTranscriptModalOpen] = useState(false);
-  const { data: agentDirectory = [] } = useQuery({
-    queryKey: queryKeys.agents.list(run.orgId),
-    queryFn: () => agentsApi.list(run.orgId),
-  });
+  const { data: agentDirectory = [] } = useQuery(agentsListOptions(run.orgId));
   const { openTarget: openSidePanelTarget } = useSidePanel();
   const [transcriptDialogMotion, setTranscriptDialogMotion] = useState({
     fromX: "0px",
@@ -488,10 +485,7 @@ export function LogViewer({
     });
   }, [activityCoordinator, isLive, run.agentId, run.id, run.orgId]);
 
-  const censorUsernameInLogs = useQuery({
-    queryKey: queryKeys.instance.generalSettings,
-    queryFn: () => instanceSettingsApi.getGeneral(),
-  }).data?.censorUsernameInLogs === true;
+  const censorUsernameInLogs = useQuery(instanceGeneralSettingsOptions()).data?.censorUsernameInLogs === true;
   const adapterInvokePayloads = useMemo(() => events
     .filter((event) => event.eventType === "adapter.invoke")
     .map((event) => redactPathValue(asRecord(event.payload ?? null), censorUsernameInLogs))

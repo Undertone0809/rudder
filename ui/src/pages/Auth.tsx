@@ -1,5 +1,6 @@
 import { AsciiArtAnimation } from "@/components/AsciiArtAnimation";
 import { Button } from "@/components/ui/button";
+import { authSessionOptions } from "@/lib/query-options/auth";
 import { useNavigate, useSearchParams } from "@/lib/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
@@ -22,11 +23,7 @@ export function AuthPage() {
   const [error, setError] = useState<string | null>(null);
 
   const nextPath = useMemo(() => searchParams.get("next") || "/", [searchParams]);
-  const { data: session, isLoading: isSessionLoading } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-    retry: false,
-  });
+  const { data: session, isLoading: isSessionLoading } = useQuery(authSessionOptions({ retry: false }));
 
   useEffect(() => {
     if (session) {

@@ -1,4 +1,3 @@
-import { messengerApi } from "@/api/messenger";
 import { Button } from "@/components/ui/button";
 import { MessengerMainWorkbench } from "@/components/workbench/MessengerMainWorkbench";
 import {
@@ -8,7 +7,7 @@ import {
 } from "@/context/MainWorkbenchContext";
 import type { MainWorkbenchTarget } from "@/lib/main-workbench-state";
 import { sidePanelTargetFromSavedView } from "@/lib/messenger-saved-views";
-import { queryKeys } from "@/lib/queryKeys";
+import { messengerSavedViewOptions } from "@/lib/query-options/messenger";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, RotateCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -23,12 +22,11 @@ export function MessengerSavedViewWorkspace({
   savedViewId: string;
 }) {
   const workbench = useOrganizationMainWorkbench(organizationId);
-  const savedViewQuery = useQuery({
-    queryKey: queryKeys.messenger.savedView(organizationId, savedViewId),
-    queryFn: () => messengerApi.getSavedView(organizationId, savedViewId),
-    enabled: Boolean(organizationId && savedViewId),
-    retry: false,
-  });
+  const savedViewQuery = useQuery(messengerSavedViewOptions(
+    organizationId,
+    savedViewId,
+    { enabled: Boolean(organizationId && savedViewId), retry: false },
+  ));
   const target = useMemo(() => {
     const rawTarget = savedViewQuery.data
       ? sidePanelTargetFromSavedView(savedViewQuery.data)

@@ -11,6 +11,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { organizationResourcesOptions } from "@/lib/query-options/orgs";
 import { useNavigate } from "@/lib/router";
 import type {
   CreateProjectInlineResourceInput,
@@ -35,7 +36,6 @@ import {
 } from "lucide-react";
 import { useRef, useState } from "react";
 import { assetsApi } from "../api/assets";
-import { organizationsApi } from "../api/orgs";
 import { projectsApi } from "../api/projects";
 import { useDialog } from "../context/DialogContext";
 import { useI18n } from "../context/I18nContext";
@@ -138,11 +138,11 @@ export function NewProjectDialog() {
   const [addSourcesOpen, setAddSourcesOpen] = useState(false);
   const descriptionEditorRef = useRef<MarkdownEditorRef>(null);
 
-  const { data: organizationResources } = useQuery({
-    queryKey: queryKeys.organizations.resources(selectedOrganizationId ?? "__none__"),
-    queryFn: () => organizationsApi.listResources(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId && newProjectOpen,
-  });
+  const { data: organizationResources } = useQuery(organizationResourcesOptions(
+    selectedOrganizationId!,
+    { enabled: !!selectedOrganizationId && newProjectOpen },
+    selectedOrganizationId ?? "__none__",
+  ));
 
   const createProject = useMutation({
     mutationFn: (data: Record<string, unknown> & {

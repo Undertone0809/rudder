@@ -6,11 +6,12 @@ import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/compon
 import { useCurrentUserAvatar } from "@/hooks/useCurrentUserAvatar";
 import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
 import { useScrollbarActivityRef } from "@/hooks/useScrollbarActivityRef";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { issueLabelsOptions } from "@/lib/query-options/issues";
 import type { AgentRole, Issue, IssueSearchField, IssueStatus, ReorderIssue } from "@rudderhq/shared";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpDown, Check, ChevronRight, CircleDot, Columns3, Filter, Layers, List, Loader2, Pin, Plus, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { authApi } from "../api/auth";
 import { issuesApi } from "../api/issues";
 import { useDialog, type NewIssueDefaults } from "../context/DialogContext";
 import { useOrganization } from "../context/OrganizationContext";
@@ -345,10 +346,7 @@ export function IssuesList({
 }: IssuesListProps) {
   const { selectedOrganizationId } = useOrganization();
   const { openNewIssue } = useDialog();
-  const { data: session } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-  });
+  const { data: session } = useQuery(authSessionOptions());
   const currentUserId = session?.user?.id ?? session?.session?.userId ?? null;
   const currentUserAvatarUrl = useCurrentUserAvatar();
 
@@ -541,11 +539,9 @@ export function IssuesList({
     ? `Showing ${workingIssueCount} working ${workingIssueCount === 1 ? "issue" : "issues"} in current view`
     : `${workingIssueCount} ${workingIssueCount === 1 ? "issue" : "issues"} working in current view`;
 
-  const { data: labels } = useQuery({
-    queryKey: queryKeys.issues.labels(selectedOrganizationId!),
-    queryFn: () => issuesApi.listLabels(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: labels } = useQuery(
+    issueLabelsOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
 
   const activeFilterCount = countActiveFilters(viewState);
   const selectedProjectName = useMemo(

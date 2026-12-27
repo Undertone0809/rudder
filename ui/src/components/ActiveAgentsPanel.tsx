@@ -1,3 +1,4 @@
+import { agentsListOptions } from "@/lib/query-options/agents";
 import { Link } from "@/lib/router";
 import type { Agent, Issue } from "@rudderhq/shared";
 import { useQuery } from "@tanstack/react-query";
@@ -5,7 +6,6 @@ import { ExternalLink } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { TranscriptEntry } from "../agent-runtimes";
 import { agentRunsApi, type LiveRunForIssue } from "../api/agent-runs";
-import { agentsApi } from "../api/agents";
 import { issuesApi } from "../api/issues";
 import { queryKeys } from "../lib/queryKeys";
 import { cn, formatRunElapsedDuration, relativeTime } from "../lib/utils";
@@ -106,11 +106,7 @@ export function ActiveAgentsPanel({ orgId }: ActiveAgentsPanelProps) {
     },
     enabled: runs.some((run) => Boolean(run.issueId)),
   });
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(orgId),
-    queryFn: () => agentsApi.list(orgId),
-    enabled: runs.length > 0,
-  });
+  const { data: agents } = useQuery(agentsListOptions(orgId, { enabled: runs.length > 0 }));
 
   const issueById = useMemo(() => {
     const map = new Map<string, Issue>();

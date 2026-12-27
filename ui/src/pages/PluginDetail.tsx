@@ -1,4 +1,3 @@
-import { agentsApi } from "@/api/agents";
 import { rudderPluginsApi } from "@/api/rudderPlugins";
 import { PluginIcon, themedPluginIconUrl } from "@/components/PluginIcon";
 import { Button } from "@/components/ui/button";
@@ -14,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useOrganization } from "@/context/OrganizationContext";
 import { useTheme } from "@/context/ThemeContext";
+import { agentsListOptions } from "@/lib/query-options/agents";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link, useNavigate, useParams, useSearchParams } from "@/lib/router";
 import { cn } from "@/lib/utils";
@@ -342,11 +342,11 @@ export function PluginDetail() {
     queryFn: () => rudderPluginsApi.get(selectedOrganizationId!, detail!.installedPluginId!),
     enabled: Boolean(selectedOrganizationId && detail?.installedPluginId),
   });
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId ?? "__none__"),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: Boolean(selectedOrganizationId && assignOpen),
-  });
+  const agentsQuery = useQuery(agentsListOptions(
+    selectedOrganizationId!,
+    { enabled: Boolean(selectedOrganizationId && assignOpen) },
+    selectedOrganizationId ?? "__none__",
+  ));
 
   useEffect(() => {
     setBreadcrumbs([

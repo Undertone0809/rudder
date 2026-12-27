@@ -300,3 +300,15 @@ export function SettingsChoiceCard({
     </button>
   );
 }
+
+export function settingsLoadError(error: unknown, fallback: () => string) {
+  return <div className="text-sm text-destructive">{error instanceof Error ? error.message : fallback()}</div>;
+}
+
+export function SettingsActionError({ message, role }: { message: string | null; role?: "alert" }) {
+  return message ? (
+    <div role={role} className="rounded-[var(--radius-md)] border border-destructive/30 bg-destructive/8 px-4 py-3 text-sm text-destructive">
+      {message}
+    </div>
+  ) : null;
+}

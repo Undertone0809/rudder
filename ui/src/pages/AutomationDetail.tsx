@@ -19,6 +19,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ToggleSwitch } from "@/components/ui/toggle-switch";
+import { issueLiveRunsOptions } from "@/lib/query-options/agent-runs";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { issuesListOptions } from "@/lib/query-options/issues";
+import { organizationSkillsOptions } from "@/lib/query-options/organizationSkills";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { Link, useNavigate, useParams } from "@/lib/router";
 import type { ActivityEvent, AutomationRunSummary, AutomationTrigger, IssueAssigneeAgentRuntimeOverrides } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -37,13 +42,9 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { agentRunsApi } from "../api/agent-runs";
 import { agentsApi } from "../api/agents";
 import { assetsApi } from "../api/assets";
 import { automationsApi, type AutomationTriggerResponse, type RotateAutomationTriggerResponse } from "../api/automations";
-import { issuesApi } from "../api/issues";
-import { organizationSkillsApi } from "../api/organizationSkills";
-import { projectsApi } from "../api/projects";
 import { AgentIcon } from "../components/AgentIconPicker";
 import { EmptyState } from "../components/EmptyState";
 import { InlineEntitySelector, type InlineEntityOption } from "../components/InlineEntitySelector";
@@ -194,12 +195,9 @@ export function AutomationDetail({
     enabled: !!automationId,
   });
   const activeIssueId = automation?.activeIssue?.id;
-  const { data: liveRuns } = useQuery({
-    queryKey: queryKeys.issues.liveRuns(activeIssueId!),
-    queryFn: () => agentRunsApi.liveRunsForIssue(activeIssueId!),
-    enabled: !!activeIssueId,
-    refetchInterval: 3000,
-  });
+  const { data: liveRuns } = useQuery(
+    issueLiveRunsOptions(activeIssueId!, { enabled: !!activeIssueId, refetchInterval: 3000 }),
+  );
   const hasLiveRun = (liveRuns ?? []).length > 0;
   const { data: automationRuns } = useQuery({
     queryKey: queryKeys.automations.runs(automationId!),
@@ -223,26 +221,20 @@ export function AutomationDetail({
     queryFn: () => automationsApi.activity(selectedOrganizationId!, automationId!, relatedActivityIds),
     enabled: !!selectedOrganizationId && !!automationId && !!automation,
   });
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(selectedOrganizationId!),
-    queryFn: () => projectsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
-  const { data: issues } = useQuery({
-    queryKey: queryKeys.issues.list(selectedOrganizationId!),
-    queryFn: () => issuesApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
-  const { data: assigneeOrganizationSkills } = useQuery({
-    queryKey: queryKeys.organizationSkills.list(selectedOrganizationId ?? "__none__"),
-    queryFn: () => organizationSkillsApi.list(selectedOrganizationId!),
-    enabled: Boolean(selectedOrganizationId) && Boolean(editDraft.assigneeAgentId),
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
+  const { data: projects } = useQuery(
+    projectsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
+  const { data: issues } = useQuery(
+    issuesListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
+  const { data: assigneeOrganizationSkills } = useQuery(organizationSkillsOptions(
+    selectedOrganizationId!,
+    { enabled: Boolean(selectedOrganizationId) && Boolean(editDraft.assigneeAgentId) },
+    selectedOrganizationId ?? "__none__",
+  ));
   const { data: assigneeSkillSnapshot } = useQuery({
     queryKey: queryKeys.agents.skills(editDraft.assigneeAgentId || "__none__"),
     queryFn: () => agentsApi.skills(editDraft.assigneeAgentId, selectedOrganizationId!),

@@ -1,6 +1,4 @@
-import { agentsApi } from "@/api/agents";
 import { calendarApi } from "@/api/calendar";
-import { issuesApi } from "@/api/issues";
 import { AgentIdentity } from "@/components/AgentAvatar";
 import { EmptyState } from "@/components/EmptyState";
 import { PageSkeleton } from "@/components/PageSkeleton";
@@ -24,6 +22,8 @@ import {
   shouldShowCalendarAutomationBadge,
 } from "@/lib/calendar-detail";
 import { type CalendarDisplayItem } from "@/lib/calendar-display-items";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { issuesListOptions } from "@/lib/query-options/issues";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link } from "@/lib/router";
 import { agentUrl, cn, formatDateTime, issueUrl } from "@/lib/utils";
@@ -44,6 +44,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSingleBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { AgendaView, CalendarAgentMarker, CalendarAgentStack, CalendarDetailLink, CalendarDetailRow, CalendarEventMarker, CalendarGridView, CalendarView, CreatePreview, DraftKind, MonthView, STATUS_DOTS, SelectedDisplayCluster, addDays, agentById, buildEventPayload, clamp, clusterParticipantText, clusterTitle, defaultDraftStart, eventAgent, formatRangeTitle, formatShortTime, formatTimeRange, isWritableEvent, moveCursor, newDraft, rangeForView, startOfDay, startOfWeek, statusLabel, statusSummary, toInputDateTime, visibleEventTitle } from "./Calendar.parts";
 
 export function Calendar() {
@@ -106,9 +107,7 @@ export function Calendar() {
     setCreatePreview(null);
   }, []);
 
-  useEffect(() => {
-    setBreadcrumbs([{ label: "Calendar" }]);
-  }, [setBreadcrumbs]);
+  useSingleBreadcrumb(setBreadcrumbs, "Calendar");
 
   useEffect(() => {
     const timer = window.setInterval(() => setCurrentTime(new Date()), 60_000);
@@ -129,16 +128,12 @@ export function Calendar() {
   const rangeStart = range.start.toISOString();
   const rangeEnd = range.end.toISOString();
 
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(viewedOrganizationId ?? "__none__"),
-    queryFn: () => agentsApi.list(viewedOrganizationId!),
-    enabled: !!viewedOrganizationId,
-  });
-  const issuesQuery = useQuery({
-    queryKey: queryKeys.issues.list(viewedOrganizationId ?? "__none__"),
-    queryFn: () => issuesApi.list(viewedOrganizationId!),
-    enabled: !!viewedOrganizationId,
-  });
+  const agentsQuery = useQuery(
+    agentsListOptions(viewedOrganizationId!, { enabled: !!viewedOrganizationId }, viewedOrganizationId ?? "__none__"),
+  );
+  const issuesQuery = useQuery(
+    issuesListOptions(viewedOrganizationId!, { enabled: !!viewedOrganizationId }, viewedOrganizationId ?? "__none__"),
+  );
   const sourcesQuery = useQuery({
     queryKey: queryKeys.calendar.sources(viewedOrganizationId ?? "__none__"),
     queryFn: () => calendarApi.sources(viewedOrganizationId!),

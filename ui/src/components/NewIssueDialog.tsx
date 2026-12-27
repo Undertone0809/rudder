@@ -9,6 +9,12 @@ import { ToggleSwitch } from "@/components/ui/toggle-switch";
 import { useI18n } from "@/context/I18nContext";
 import { findIssueLabelExactMatch, normalizeIssueLabelName, pickIssueLabelColor } from "@/lib/issue-labels";
 import { createIssueDetailLocationState } from "@/lib/issueDetailBreadcrumb";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { authSessionOptions } from "@/lib/query-options/auth";
+import { issueLabelsOptions, issuesListOptions } from "@/lib/query-options/issues";
+import { organizationSkillsOptions } from "@/lib/query-options/organizationSkills";
+import { libraryDocumentsOptions } from "@/lib/query-options/orgs";
+import { projectsListOptions } from "@/lib/query-options/projects";
 import { useLocation, useNavigate } from "@/lib/router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -31,12 +37,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, ty
 import { agentRunsApi } from "../api/agent-runs";
 import { agentsApi, type AgentRuntimeModel } from "../api/agents";
 import { assetsApi } from "../api/assets";
-import { authApi } from "../api/auth";
 import { ApiError } from "../api/client";
 import { issuesApi, type AgentIssueCreationRequest } from "../api/issues";
-import { organizationSkillsApi } from "../api/organizationSkills";
 import { organizationsApi } from "../api/orgs";
-import { projectsApi } from "../api/projects";
 import { useDialog, type NewIssueDefaults } from "../context/DialogContext";
 import { useOrganization } from "../context/OrganizationContext";
 import { useToast, type ToastAction } from "../context/ToastContext";
@@ -290,31 +293,20 @@ export function NewIssueDialog() {
   const assigneeSelectorRef = useRef<HTMLButtonElement | null>(null);
   const projectSelectorRef = useRef<HTMLButtonElement | null>(null);
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(effectiveCompanyId!),
-    queryFn: () => agentsApi.list(effectiveCompanyId!),
-    enabled: !!effectiveCompanyId && newIssueOpen,
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(effectiveCompanyId!, { enabled: !!effectiveCompanyId && newIssueOpen }),
+  );
 
-  const { data: projects } = useQuery({
-    queryKey: queryKeys.projects.list(effectiveCompanyId!),
-    queryFn: () => projectsApi.list(effectiveCompanyId!),
-    enabled: !!effectiveCompanyId && newIssueOpen,
-  });
-  const { data: allIssues } = useQuery({
-    queryKey: queryKeys.issues.list(effectiveCompanyId!),
-    queryFn: () => issuesApi.list(effectiveCompanyId!),
-    enabled: !!effectiveCompanyId && newIssueOpen,
-  });
-  const { data: labels } = useQuery({
-    queryKey: queryKeys.issues.labels(effectiveCompanyId!),
-    queryFn: () => issuesApi.listLabels(effectiveCompanyId!),
-    enabled: !!effectiveCompanyId && newIssueOpen,
-  });
-  const { data: session } = useQuery({
-    queryKey: queryKeys.auth.session,
-    queryFn: () => authApi.getSession(),
-  });
+  const { data: projects } = useQuery(
+    projectsListOptions(effectiveCompanyId!, { enabled: !!effectiveCompanyId && newIssueOpen }),
+  );
+  const { data: allIssues } = useQuery(
+    issuesListOptions(effectiveCompanyId!, { enabled: !!effectiveCompanyId && newIssueOpen }),
+  );
+  const { data: labels } = useQuery(
+    issueLabelsOptions(effectiveCompanyId!, { enabled: !!effectiveCompanyId && newIssueOpen }),
+  );
+  const { data: session } = useQuery(authSessionOptions());
   const currentUserId = session?.user?.id ?? session?.session?.userId ?? null;
   const currentUserAvatarUrl = useCurrentUserAvatar();
   const activeProjects = useMemo(
@@ -360,11 +352,11 @@ export function NewIssueDialog() {
     (candidate) => candidate.id === effectiveAssigneeModel,
   );
 
-  const { data: assigneeOrganizationSkills } = useQuery({
-    queryKey: queryKeys.organizationSkills.list(effectiveCompanyId ?? "__none__"),
-    queryFn: () => organizationSkillsApi.list(effectiveCompanyId!),
-    enabled: Boolean(effectiveCompanyId) && newIssueOpen && Boolean(selectedAssigneeAgentId),
-  });
+  const { data: assigneeOrganizationSkills } = useQuery(organizationSkillsOptions(
+    effectiveCompanyId!,
+    { enabled: Boolean(effectiveCompanyId) && newIssueOpen && Boolean(selectedAssigneeAgentId) },
+    effectiveCompanyId ?? "__none__",
+  ));
 
   const { data: assigneeSkillSnapshot } = useQuery({
     queryKey: queryKeys.agents.skills(selectedAssigneeAgentId ?? "__none__"),
@@ -373,11 +365,11 @@ export function NewIssueDialog() {
   });
   const pluginMentions = usePluginMentionCatalog(effectiveCompanyId);
 
-  const { data: libraryDocuments } = useQuery({
-    queryKey: queryKeys.organizations.libraryDocuments(effectiveCompanyId ?? "__none__"),
-    queryFn: () => organizationsApi.listLibraryDocuments(effectiveCompanyId!),
-    enabled: Boolean(effectiveCompanyId) && newIssueOpen,
-  });
+  const { data: libraryDocuments } = useQuery(libraryDocumentsOptions(
+    effectiveCompanyId!,
+    { enabled: Boolean(effectiveCompanyId) && newIssueOpen },
+    effectiveCompanyId ?? "__none__",
+  ));
 
   const [libraryFileMentionQuery, setLibraryFileMentionQuery] = useState<string | null>(null);
   const normalizedLibraryFileMentionQuery = libraryFileMentionQuery?.trim() ?? "";

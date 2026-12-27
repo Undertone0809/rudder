@@ -7,6 +7,7 @@ import {
   OrganizationPortabilitySource,
   deriveOrganizationIssueKey,
   type OrganizationPortabilityAgentRuntimeOverride,
+  type OrganizationPortabilityPreviewRequest,
 } from "@rudderhq/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -15,8 +16,7 @@ import {
   ChevronRight,
   Download,
   Github,
-  Package,
-  Upload,
+  Upload
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { getUIAdapter, listUIAdapters } from "../agent-runtimes";
@@ -27,24 +27,20 @@ import { defaultCreateValues } from "../components/agent-config-defaults";
 import { Field, adapterLabels } from "../components/agent-config-primitives";
 import { AgentConfigForm } from "../components/AgentConfigForm";
 import { EmptyState } from "../components/EmptyState";
-import { InspectableImage } from "../components/InspectableImage";
-import { MarkdownBody } from "../components/MarkdownBody";
+import { PackageFilePreview } from "../components/PackageFilePreview";
 import {
-  FRONTMATTER_FIELD_LABELS,
   PackageFileTree,
   buildFileTree,
-  collectAllPaths,
   countFiles,
-  parseFrontmatter,
-  type FileTreeNode,
-  type FrontmatterData,
+  togglePackageDirectory,
+  togglePackageItem,
+  type FileTreeNode
 } from "../components/PackageFileTree";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useOrganization } from "../context/OrganizationContext";
 import { useToast } from "../context/ToastContext";
 import { getAgentOrderStorageKey, writeAgentOrder } from "../lib/agent-order";
 import { DEFAULT_ORGANIZATION_HOME_PATH, getOrganizationRouteKey } from "../lib/organization-routes";
-import { getPortableFileDataUrl, getPortableFileText, isPortableImageFile } from "../lib/portable-files";
 import { getProjectOrderStorageKey, writeProjectOrder } from "../lib/project-order";
 import { queryKeys } from "../lib/queryKeys";
 import { cn } from "../lib/utils";
@@ -57,29 +53,18 @@ function buildActionMap(preview: OrganizationPortabilityPreviewResult): Map<stri
   const map = new Map<string, string>();
   const manifest = preview.manifest;
 
-  for (const ap of preview.plan.agentPlans) {
-    const agent = manifest.agents.find((a) => a.slug === ap.slug);
-    if (agent) {
-      const path = ensureMarkdownPath(agent.path);
-      map.set(path, ap.action);
+  function addActions(
+    plans: { slug: string; action: string }[],
+    entries: { slug: string; path: string }[],
+  ) {
+    for (const plan of plans) {
+      const entry = entries.find((item) => item.slug === plan.slug);
+      if (entry) map.set(ensureMarkdownPath(entry.path), plan.action);
     }
   }
-
-  for (const pp of preview.plan.projectPlans) {
-    const project = manifest.projects.find((p) => p.slug === pp.slug);
-    if (project) {
-      const path = ensureMarkdownPath(project.path);
-      map.set(path, pp.action);
-    }
-  }
-
-  for (const ip of preview.plan.issuePlans) {
-    const issue = manifest.issues.find((i) => i.slug === ip.slug);
-    if (issue) {
-      const path = ensureMarkdownPath(issue.path);
-      map.set(path, ip.action);
-    }
-  }
+  addActions(preview.plan.agentPlans, manifest.agents);
+  addActions(preview.plan.projectPlans, manifest.projects);
+  addActions(preview.plan.issuePlans, manifest.issues);
 
   for (const skill of manifest.skills) {
     const path = ensureMarkdownPath(skill.path);
@@ -116,38 +101,6 @@ const ACTION_COLORS: Record<string, string> = {
   skip: "text-muted-foreground border-border",
   none: "text-muted-foreground border-border",
 };
-
-function FrontmatterCard({ data }: { data: FrontmatterData }) {
-  return (
-    <div className="rounded-md border border-border bg-accent/20 px-4 py-3 mb-4">
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
-        {Object.entries(data).map(([key, value]) => (
-          <div key={key} className="contents">
-            <dt className="text-muted-foreground whitespace-nowrap py-0.5">
-              {FRONTMATTER_FIELD_LABELS[key] ?? key}
-            </dt>
-            <dd className="py-0.5">
-              {Array.isArray(value) ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {value.map((item) => (
-                    <span
-                      key={item}
-                      className="inline-flex items-center rounded-md border border-border bg-background px-2 py-0.5 text-xs"
-                    >
-                      {item}
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <span>{value}</span>
-              )}
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  );
-}
 
 // ── Import file tree customization ───────────────────────────────────
 
@@ -196,33 +149,14 @@ function ImportPreviewPane({
   action: string | null;
   renamedTo: string | null;
 }) {
-  if (!selectedFile || content === null) {
-    return (
-      <EmptyState icon={Package} message="Select a file to preview its contents." />
-    );
-  }
-
-  const textContent = getPortableFileText(content);
-  const isMarkdown = selectedFile.endsWith(".md") && textContent !== null;
-  const parsed = isMarkdown && textContent ? parseFrontmatter(textContent) : null;
-  const imageSrc = isPortableImageFile(selectedFile, content) ? getPortableFileDataUrl(selectedFile, content) : null;
   const actionColor = action ? (ACTION_COLORS[action] ?? ACTION_COLORS.skip) : "";
-
-  // Resolve relative image paths within the import package
-  const resolveImageSrc = isMarkdown
-    ? (src: string) => {
-        if (/^(?:https?:|data:)/i.test(src)) return null;
-        const dir = selectedFile.includes("/") ? selectedFile.slice(0, selectedFile.lastIndexOf("/") + 1) : "";
-        const resolved = dir + src;
-        const entry = allFiles[resolved] ?? allFiles[src];
-        if (!entry) return null;
-        return getPortableFileDataUrl(resolved in allFiles ? resolved : src, entry);
-      }
-    : undefined;
-
   return (
-    <div className="min-w-0">
-      <div className="border-b border-border px-5 py-3">
+    <PackageFilePreview
+      direction="import"
+      selectedFile={selectedFile}
+      content={content}
+      allFiles={allFiles}
+      header={
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0 flex items-center gap-2">
             <span className="truncate font-mono text-sm">{selectedFile}</span>
@@ -241,39 +175,8 @@ function ImportPreviewPane({
             </span>
           )}
         </div>
-      </div>
-      <div className="min-h-[560px] px-5 py-5">
-        {parsed ? (
-          <>
-            <FrontmatterCard data={parsed.data} />
-            {parsed.body.trim() && <MarkdownBody resolveImageSrc={resolveImageSrc}>{parsed.body}</MarkdownBody>}
-          </>
-        ) : isMarkdown ? (
-          <MarkdownBody resolveImageSrc={resolveImageSrc}>{textContent ?? ""}</MarkdownBody>
-        ) : imageSrc ? (
-          <div className="flex min-h-[520px] items-center justify-center rounded-lg border border-border bg-accent/10 p-6">
-            <InspectableImage
-              src={imageSrc}
-              alt={selectedFile}
-              name={selectedFile}
-              className="max-h-[480px] max-w-full object-contain"
-              previewTestId="organization-import-image-preview-dialog"
-              previewTitleFallback="Import image preview"
-              triggerClassName="max-h-[480px]"
-              wrapperClassName="max-h-[480px]"
-            />
-          </div>
-        ) : textContent !== null ? (
-          <pre className="overflow-x-auto whitespace-pre-wrap break-words border-0 bg-transparent p-0 font-mono text-sm text-foreground">
-            <code>{textContent}</code>
-          </pre>
-        ) : (
-          <div className="rounded-lg border border-border bg-accent/10 px-4 py-3 text-sm text-muted-foreground">
-            Binary asset preview is not available for this file type.
-          </div>
-        )}
-      </div>
-    </div>
+      }
+    />
   );
 }
 
@@ -739,25 +642,26 @@ export function OrganizationImport() {
     return { type: "github", url };
   }
 
-  // Preview mutation
+  function importRequest(): OrganizationPortabilityPreviewRequest {
+    const source = buildSource();
+    if (!source) throw new Error("No source configured.");
+    return {
+      source,
+      include: { organization: true, agents: true, projects: true, issues: true },
+      target:
+        targetMode === "new"
+          ? {
+              mode: "new_organization",
+              newOrganizationName: newOrganizationName || null,
+              newOrganizationIssueKey: newOrganizationIssueKey || null,
+            }
+          : { mode: "existing_organization", orgId: selectedOrganizationId! },
+      collisionStrategy,
+    };
+  }
+
   const previewMutation = useMutation({
-    mutationFn: () => {
-      const source = buildSource();
-      if (!source) throw new Error("No source configured.");
-      return organizationsApi.importPreview({
-        source,
-        include: { organization: true, agents: true, projects: true, issues: true },
-        target:
-          targetMode === "new"
-            ? {
-                mode: "new_organization",
-                newOrganizationName: newOrganizationName || null,
-                newOrganizationIssueKey: newOrganizationIssueKey || null,
-              }
-            : { mode: "existing_organization", orgId: selectedOrganizationId! },
-        collisionStrategy,
-      });
-    },
+    mutationFn: () => organizationsApi.importPreview(importRequest()),
     onSuccess: (result) => {
       setImportPreview(result);
       if (targetMode === "new" && !newOrganizationIssueKeyEdited) {
@@ -855,20 +759,8 @@ export function OrganizationImport() {
   // Apply mutation
   const importMutation = useMutation({
     mutationFn: () => {
-      const source = buildSource();
-      if (!source) throw new Error("No source configured.");
       return organizationsApi.importBundle({
-        source,
-        include: { organization: true, agents: true, projects: true, issues: true },
-        target:
-          targetMode === "new"
-            ? {
-                mode: "new_organization",
-                newOrganizationName: newOrganizationName || null,
-                newOrganizationIssueKey: newOrganizationIssueKey || null,
-              }
-            : { mode: "existing_organization", orgId: selectedOrganizationId! },
-        collisionStrategy,
+        ...importRequest(),
         nameOverrides: buildFinalNameOverrides(),
         selectedFiles: buildSelectedFiles(),
         agentRuntimeOverrides: buildFinalAdapterOverrides(),
@@ -962,45 +854,14 @@ export function OrganizationImport() {
   const selectedCount = checkedFiles.size;
 
   function handleToggleDir(path: string) {
-    setExpandedDirs((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
+    setExpandedDirs((prev) => togglePackageItem(prev, path));
   }
 
   function handleToggleCheck(path: string, kind: "file" | "dir") {
     if (!importPreview) return;
-    setCheckedFiles((prev) => {
-      const next = new Set(prev);
-      if (kind === "file") {
-        if (next.has(path)) next.delete(path);
-        else next.add(path);
-      } else {
-        const findNode = (nodes: FileTreeNode[], target: string): FileTreeNode | null => {
-          for (const n of nodes) {
-            if (n.path === target) return n;
-            const found = findNode(n.children, target);
-            if (found) return found;
-          }
-          return null;
-        };
-        const dirNode = findNode(tree, path);
-        if (dirNode) {
-          const childFiles = collectAllPaths(dirNode.children, "file");
-          for (const child of dirNode.children) {
-            if (child.kind === "file") childFiles.add(child.path);
-          }
-          const allChecked = [...childFiles].every((p) => next.has(p));
-          for (const f of childFiles) {
-            if (allChecked) next.delete(f);
-            else next.add(f);
-          }
-        }
-      }
-      return next;
-    });
+    setCheckedFiles((prev) => kind === "file"
+      ? togglePackageItem(prev, path)
+      : togglePackageDirectory(prev, tree, path));
   }
 
   function handleConflictRename(slug: string, newName: string) {
@@ -1015,38 +876,15 @@ export function OrganizationImport() {
   }
 
   function handleConflictToggleConfirm(slug: string) {
-    setConfirmedSlugs((prev) => {
-      const next = new Set(prev);
-      if (next.has(slug)) next.delete(slug);
-      else next.add(slug);
-      return next;
-    });
+    setConfirmedSlugs((prev) => togglePackageItem(prev, slug));
   }
 
   function handleConflictToggleSkip(slug: string, filePath: string | null) {
     setSkippedSlugs((prev) => {
-      const next = new Set(prev);
-      const wasSkipped = next.has(slug);
-      if (wasSkipped) {
-        next.delete(slug);
-      } else {
-        next.add(slug);
-      }
-
-      // Sync with file tree checkboxes
-      if (filePath) {
-        setCheckedFiles((prevChecked) => {
-          const nextChecked = new Set(prevChecked);
-          if (wasSkipped) {
-            nextChecked.add(filePath);
-          } else {
-            nextChecked.delete(filePath);
-          }
-          return nextChecked;
-        });
-      }
-
-      return next;
+      const wasSkipped = prev.has(slug);
+      // Unskipping restores the corresponding file, even if unchecked earlier.
+      if (filePath) setCheckedFiles((files) => togglePackageItem(files, filePath, wasSkipped));
+      return togglePackageItem(prev, slug);
     });
   }
 
@@ -1061,12 +899,7 @@ export function OrganizationImport() {
   }
 
   function handleAdapterToggleExpand(slug: string) {
-    setAdapterExpandedSlugs((prev) => {
-      const next = new Set(prev);
-      if (next.has(slug)) next.delete(slug);
-      else next.add(slug);
-      return next;
-    });
+    setAdapterExpandedSlugs((prev) => togglePackageItem(prev, slug));
   }
 
   function handleAdapterConfigChange(slug: string, patch: Partial<CreateConfigValues>) {

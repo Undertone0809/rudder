@@ -1,18 +1,18 @@
 import { Button } from "@/components/ui/button";
+import { agentsListOptions } from "@/lib/query-options/agents";
 import { Link } from "@/lib/router";
 import type { GoalWorkspaceFacet } from "@rudderhq/shared";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, CalendarDays, Plus, Target, UserRound } from "lucide-react";
 import { useEffect, useMemo } from "react";
-import { agentsApi } from "../api/agents";
 import { goalsApi } from "../api/goals";
 import { EmptyState } from "../components/EmptyState";
 import { PageSkeleton } from "../components/PageSkeleton";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useDialog } from "../context/DialogContext";
 import { useOrganization } from "../context/OrganizationContext";
+import { useSingleBreadcrumb } from "../hooks/usePageBreadcrumbs";
 import { formatDateOnly } from "../lib/date-only";
-import { queryKeys } from "../lib/queryKeys";
 import { cn } from "../lib/utils";
 
 type BoardFacet = GoalWorkspaceFacet;
@@ -172,7 +172,7 @@ export function Goals() {
   const { selectedOrganizationId } = useOrganization();
   const { openNewGoal } = useDialog();
   const { setBreadcrumbs, setHeaderActions } = useBreadcrumbs();
-  useEffect(() => setBreadcrumbs([{ label: "Goals" }]), [setBreadcrumbs]);
+  useSingleBreadcrumb(setBreadcrumbs, "Goals");
   useEffect(() => {
     if (!selectedOrganizationId) {
       setHeaderActions(null);
@@ -192,11 +192,9 @@ export function Goals() {
     queryFn: () => goalsApi.listWorkspace(selectedOrganizationId!),
     enabled: Boolean(selectedOrganizationId),
   });
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: Boolean(selectedOrganizationId),
-  });
+  const agentsQuery = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: Boolean(selectedOrganizationId) }),
+  );
 
   const cards = useMemo(() => normalizeCards(workspaceQuery.data), [workspaceQuery.data]);
   const ownerNames = useMemo(

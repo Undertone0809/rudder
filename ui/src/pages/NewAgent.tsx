@@ -11,6 +11,8 @@ import {
   formatOrganizationSkillSourceLabel,
   formatOrganizationSkillSourceTooltip,
 } from "@/lib/organization-skill-source-label";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { organizationSkillsOptions } from "@/lib/query-options/organizationSkills";
 import { useNavigate, useSearchParams } from "@/lib/router";
 import {
   DEFAULT_CODEX_LOCAL_SEARCH,
@@ -21,7 +23,6 @@ import { Loader2, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getUIAdapter } from "../agent-runtimes";
 import { agentsApi } from "../api/agents";
-import { organizationSkillsApi } from "../api/organizationSkills";
 import { defaultCreateValues } from "../components/agent-config-defaults";
 import { AgentConfigForm, type CreateConfigValues } from "../components/AgentConfigForm";
 import { defaultModelForRuntime } from "../components/AgentConfigForm.helpers";
@@ -103,11 +104,9 @@ export function NewAgent() {
   const [formError, setFormError] = useState<string | null>(null);
   const hasAppliedInitialGeneralNameRef = useRef(false);
 
-  const { data: agents } = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId!),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: !!selectedOrganizationId,
-  });
+  const { data: agents } = useQuery(
+    agentsListOptions(selectedOrganizationId!, { enabled: !!selectedOrganizationId }),
+  );
 
   const {
     data: adapterModels,
@@ -119,11 +118,11 @@ export function NewAgent() {
     enabled: Boolean(selectedOrganizationId),
   });
 
-  const { data: organizationSkills, isPending: organizationSkillsPending } = useQuery({
-    queryKey: queryKeys.organizationSkills.list(selectedOrganizationId ?? ""),
-    queryFn: () => organizationSkillsApi.list(selectedOrganizationId!),
-    enabled: Boolean(selectedOrganizationId),
-  });
+  const { data: organizationSkills, isPending: organizationSkillsPending } = useQuery(organizationSkillsOptions(
+    selectedOrganizationId!,
+    { enabled: Boolean(selectedOrganizationId) },
+    selectedOrganizationId ?? "",
+  ));
 
   const organizationUrlKey = selectedOrganization?.urlKey ?? "organization";
   const organizationSkillPickerItems = useMemo(() => {

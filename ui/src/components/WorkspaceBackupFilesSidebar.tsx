@@ -6,6 +6,7 @@ import {
 } from "@/components/workbench/WorkspaceContextSidebar";
 import { useSidebar } from "@/context/SidebarContext";
 import { useViewedOrganization } from "@/hooks/useViewedOrganization";
+import { workspaceBackupsOptions } from "@/lib/query-options/orgs";
 import { queryKeys } from "@/lib/queryKeys";
 import { useSearchParams } from "@/lib/router";
 import { cn } from "@/lib/utils";
@@ -192,12 +193,11 @@ export function WorkspaceBackupFilesSidebar() {
   const requestedBackupId = searchParams.get("backup");
   const selectedFilePath = searchParams.get("file");
 
-  const backupsQuery = useQuery({
-    queryKey: queryKeys.organizations.workspaceBackups(viewedOrganizationId ?? "__none__"),
-    queryFn: () => organizationsApi.listWorkspaceBackups(viewedOrganizationId!),
-    enabled: !!viewedOrganizationId,
-    refetchOnWindowFocus: false,
-  });
+  const backupsQuery = useQuery(workspaceBackupsOptions(
+    viewedOrganizationId!,
+    { enabled: !!viewedOrganizationId, refetchOnWindowFocus: false },
+    viewedOrganizationId ?? "__none__",
+  ));
 
   const backups = backupsQuery.data?.backups ?? [];
   const selectedBackup = backups.find((backup) => backup.id === requestedBackupId) ?? backups.find(canBrowseBackup) ?? backups[0] ?? null;

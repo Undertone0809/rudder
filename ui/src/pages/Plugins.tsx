@@ -1,4 +1,3 @@
-import { agentsApi } from "@/api/agents";
 import { organizationSkillsApi } from "@/api/organizationSkills";
 import { rudderPluginsApi } from "@/api/rudderPlugins";
 import { AgentIdentity } from "@/components/AgentAvatar";
@@ -32,6 +31,8 @@ import {
   type AppEntry,
 } from "@/lib/apps-workspace";
 import { readDesktopShell } from "@/lib/desktop-shell";
+import { agentsListOptions } from "@/lib/query-options/agents";
+import { organizationSkillsOptions } from "@/lib/query-options/organizationSkills";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link, useNavigate, useSearchParams } from "@/lib/router";
 import { buildLibrarySkillHref } from "@/lib/skill-library-routes";
@@ -633,16 +634,16 @@ export function Plugins() {
     staleTime: 0,
     refetchOnMount: "always",
   });
-  const skillsQuery = useQuery({
-    queryKey: queryKeys.organizationSkills.list(selectedOrganizationId ?? "__none__"),
-    queryFn: () => organizationSkillsApi.list(selectedOrganizationId!),
-    enabled: Boolean(selectedOrganizationId),
-  });
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(selectedOrganizationId ?? "__none__"),
-    queryFn: () => agentsApi.list(selectedOrganizationId!),
-    enabled: Boolean(selectedOrganizationId && assigningPlugin),
-  });
+  const skillsQuery = useQuery(organizationSkillsOptions(
+    selectedOrganizationId!,
+    { enabled: Boolean(selectedOrganizationId) },
+    selectedOrganizationId ?? "__none__",
+  ));
+  const agentsQuery = useQuery(agentsListOptions(
+    selectedOrganizationId!,
+    { enabled: Boolean(selectedOrganizationId && assigningPlugin) },
+    selectedOrganizationId ?? "__none__",
+  ));
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: queryKeys.rudderPlugins.directory(selectedOrganizationId ?? "__none__") });
