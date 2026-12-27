@@ -397,29 +397,36 @@ pub fn network_backoff_seconds(retry_number: u8) -> Option<u64> {
         .and_then(|index| NETWORK_BACKOFF_SECONDS.get(index as usize).copied())
 }
 
+fn backoff_base(retry_number: u8) -> Result<u64, AttemptError> {
+    network_backoff_seconds(retry_number)
+        .ok_or_else(|| AttemptError::invalid("retry number is outside the backoff schedule"))
+}
+
+fn retry_delay(base_seconds: u64, jitter_millis: u64) -> Result<u64, AttemptError> {
+    base_seconds
+        .checked_mul(1_000)
+        .and_then(|base| base.checked_add(jitter_millis))
+        .ok_or_else(|| AttemptError::invalid("retry delay overflow"))
+}
+
 /// Produce stable positive jitter without depending on a clock or random source.
 ///
 /// The input seed belongs to the caller's durable request context. Jitter is capped at 25% of
 /// the frozen delay, so retry timing stays bounded and a replay receives the same schedule.
 pub fn deterministic_jitter_millis(retry_number: u8, seed: u64) -> Result<u64, AttemptError> {
-    let base_seconds = network_backoff_seconds(retry_number)
-        .ok_or_else(|| AttemptError::invalid("retry number is outside the backoff schedule"))?;
+    let base_seconds = backoff_base(retry_number)?;
     let bound = base_seconds * 1_000 * MAX_JITTER_PERCENT / 100;
     Ok(splitmix64(seed ^ u64::from(retry_number)) % (bound + 1))
 }
 
 impl BackoffDelay {
     pub fn for_retry(retry_number: u8, jitter_seed: Option<u64>) -> Result<Self, AttemptError> {
-        let base_seconds = network_backoff_seconds(retry_number)
-            .ok_or_else(|| AttemptError::invalid("retry number is outside the backoff schedule"))?;
+        let base_seconds = backoff_base(retry_number)?;
         let jitter_millis = match jitter_seed {
             Some(seed) => deterministic_jitter_millis(retry_number, seed)?,
             None => 0,
         };
-        let delay_millis = base_seconds
-            .checked_mul(1_000)
-            .and_then(|base| base.checked_add(jitter_millis))
-            .ok_or_else(|| AttemptError::invalid("retry delay overflow"))?;
+        let delay_millis = retry_delay(base_seconds, jitter_millis)?;
         Ok(Self {
             retry_number,
             base_seconds,
@@ -429,8 +436,7 @@ impl BackoffDelay {
     }
 
     fn validate(&self) -> Result<(), AttemptError> {
-        let expected_base = network_backoff_seconds(self.retry_number)
-            .ok_or_else(|| AttemptError::invalid("retry number is outside the backoff schedule"))?;
+        let expected_base = backoff_base(self.retry_number)?;
         let jitter_bound = expected_base
             .checked_mul(1_000)
             .and_then(|millis| millis.checked_mul(MAX_JITTER_PERCENT))
@@ -444,11 +450,7 @@ impl BackoffDelay {
         if self.jitter_millis > jitter_bound {
             return Err(AttemptError::invalid("backoff jitter exceeds its bound"));
         }
-        let expected_delay = expected_base
-            .checked_mul(1_000)
-            .and_then(|millis| millis.checked_add(self.jitter_millis))
-            .ok_or_else(|| AttemptError::invalid("retry delay overflow"))?;
-        if self.delay_millis != expected_delay {
+        if self.delay_millis != retry_delay(expected_base, self.jitter_millis)? {
             return Err(AttemptError::invalid(
                 "backoff delay does not match its components",
             ));
@@ -638,26 +640,23 @@ impl Failure {
         check_string(self.summary(), "failure_summary", MAX_FAILURE_SUMMARY_BYTES)
     }
 
-    pub fn code(&self) -> &str {
+    fn details(&self) -> (&str, &str) {
         match self {
-            Self::Transport { code, .. }
-            | Self::Credential { code, .. }
-            | Self::Quota { code, .. }
-            | Self::Server5xx { code, .. }
-            | Self::Ambiguous { code, .. }
-            | Self::NonRetryable { code, .. } => code,
+            Self::Transport { code, summary, .. }
+            | Self::Credential { code, summary }
+            | Self::Quota { code, summary }
+            | Self::Server5xx { code, summary, .. }
+            | Self::Ambiguous { code, summary }
+            | Self::NonRetryable { code, summary } => (code, summary),
         }
     }
 
+    pub fn code(&self) -> &str {
+        self.details().0
+    }
+
     pub fn summary(&self) -> &str {
-        match self {
-            Self::Transport { summary, .. }
-            | Self::Credential { summary, .. }
-            | Self::Quota { summary, .. }
-            | Self::Server5xx { summary, .. }
-            | Self::Ambiguous { summary, .. }
-            | Self::NonRetryable { summary, .. } => summary,
-        }
+        self.details().1
     }
 }
 
@@ -945,6 +944,29 @@ pub struct RecoveryPlan {
 }
 
 impl RecoveryPlan {
+    fn validate_session(&self, phase: Phase, session: &str) -> Result<(), AttemptError> {
+        use RecoveryDecision::{FailClosed, FreshIfPristine, ResumeSameSession};
+        let same_session =
+            self.source_session_id == session && self.replacement_session_id.is_none();
+        let fresh_session = self.source_session_id != session
+            && self.replacement_session_id.as_deref() == Some(session);
+        let mismatch = match phase {
+            Phase::Executing | Phase::WaitingForNetwork => match self.decision {
+                FreshIfPristine if fresh_session => return Ok(()),
+                FreshIfPristine => "active fresh recovery is not bound to its replacement session",
+                ResumeSameSession if same_session => return Ok(()),
+                ResumeSameSession => "active same-session recovery is not bound to its session",
+                FailClosed => "active recovery cannot use a fail-closed decision",
+            },
+            Phase::WaitingForRetry if same_session => return Ok(()),
+            Phase::WaitingForRetry => "scheduled recovery is not bound to its source session",
+            Phase::Pristine | Phase::Succeeded | Phase::Terminal => {
+                "recovery plan is not valid in this checkpoint phase"
+            }
+        };
+        Err(checkpoint_invalid(mismatch))
+    }
+
     fn evidence(&self) -> RecoveryEvidence {
         RecoveryEvidence {
             submission_phase: self.submission_phase,
@@ -1230,48 +1252,7 @@ impl Checkpoint {
                     "recovery plan wait count does not match the checkpoint",
                 ));
             }
-            match self.phase {
-                Phase::Executing | Phase::WaitingForNetwork => match plan.decision {
-                    RecoveryDecision::FreshIfPristine => {
-                        if plan.replacement_session_id.as_deref()
-                            != Some(self.session.session_id.as_str())
-                            || plan.source_session_id == self.session.session_id
-                        {
-                            return Err(checkpoint_invalid(
-                                "active fresh recovery is not bound to its replacement session",
-                            ));
-                        }
-                    }
-                    RecoveryDecision::ResumeSameSession => {
-                        if plan.replacement_session_id.is_some()
-                            || plan.source_session_id != self.session.session_id
-                        {
-                            return Err(checkpoint_invalid(
-                                "active same-session recovery is not bound to its session",
-                            ));
-                        }
-                    }
-                    RecoveryDecision::FailClosed => {
-                        return Err(checkpoint_invalid(
-                            "active recovery cannot use a fail-closed decision",
-                        ));
-                    }
-                },
-                Phase::WaitingForRetry => {
-                    if plan.source_session_id != self.session.session_id
-                        || plan.replacement_session_id.is_some()
-                    {
-                        return Err(checkpoint_invalid(
-                            "scheduled recovery is not bound to its source session",
-                        ));
-                    }
-                }
-                Phase::Pristine | Phase::Succeeded | Phase::Terminal => {
-                    return Err(checkpoint_invalid(
-                        "recovery plan is not valid in this checkpoint phase",
-                    ));
-                }
-            }
+            plan.validate_session(self.phase, &self.session.session_id)?;
         }
         if let Some(outcome) = &self.terminal_outcome {
             outcome.validate()?;
@@ -1282,6 +1263,8 @@ impl Checkpoint {
             }
         }
 
+        let has_terminal_state =
+            self.cancellation != CancellationState::NotRequested || self.terminal_outcome.is_some();
         let expected_active_attempt = self
             .network_wait_count
             .checked_add(1)
@@ -1292,10 +1275,9 @@ impl Checkpoint {
                     || self.network_wait_count != 0
                     || !self.session.pristine
                     || self.revision != 0
-                    || self.cancellation != CancellationState::NotRequested
+                    || has_terminal_state
                     || self.last_failure.is_some()
                     || self.recovery.is_some()
-                    || self.terminal_outcome.is_some()
                     || evidence != RecoveryEvidence::pre_submission()
                 {
                     return Err(checkpoint_invalid("pristine phase has inconsistent state"));
@@ -1303,8 +1285,7 @@ impl Checkpoint {
             }
             Phase::Executing | Phase::WaitingForNetwork => {
                 if self.attempt.attempt != expected_active_attempt
-                    || self.cancellation != CancellationState::NotRequested
-                    || self.terminal_outcome.is_some()
+                    || has_terminal_state
                     || self.revision == 0
                 {
                     return Err(checkpoint_invalid("active phase has inconsistent state"));
@@ -1342,8 +1323,7 @@ impl Checkpoint {
                     || self.attempt.attempt != self.network_wait_count
                     || plan.failed_attempt != self.attempt
                     || self.last_failure.as_ref() != Some(&plan.failure)
-                    || self.cancellation != CancellationState::NotRequested
-                    || self.terminal_outcome.is_some()
+                    || has_terminal_state
                     || plan.evidence() != evidence
                     || (plan.decision == RecoveryDecision::FreshIfPristine
                         && !self.session.pristine)
@@ -1368,83 +1348,55 @@ impl Checkpoint {
                     return Err(checkpoint_invalid("succeeded phase has inconsistent state"));
                 }
             }
-            Phase::Terminal => {
-                let terminal_attempt_is_valid = match self.terminal_outcome.as_ref() {
-                    Some(TerminalOutcome::Succeeded { attempt })
-                    | Some(TerminalOutcome::Failed { attempt, .. }) => {
-                        attempt.attempt == expected_active_attempt
-                    }
-                    Some(TerminalOutcome::Cancelled { attempt, .. }) => {
-                        attempt.attempt == expected_active_attempt
-                            || (self.network_wait_count > 0
-                                && attempt.attempt == self.network_wait_count)
-                    }
-                    Some(TerminalOutcome::NetworkResumeUnsafe { attempt, failure }) => {
-                        attempt.attempt == expected_active_attempt
-                            || (self.network_wait_count > 0
-                                && attempt.attempt == self.network_wait_count
-                                && failure.retryable())
-                    }
-                    Some(TerminalOutcome::NetworkRetryExhausted { attempt, .. }) => {
-                        self.network_wait_count == MAX_NETWORK_WAITS
-                            && attempt.attempt == MAX_ATTEMPTS
-                    }
-                    None => false,
-                };
-                if self.recovery.is_some()
-                    || self.terminal_outcome.is_none()
-                    || self.revision == 0
-                    || !terminal_attempt_is_valid
-                {
-                    return Err(checkpoint_invalid("terminal phase has inconsistent state"));
-                }
-                if matches!(
-                    self.terminal_outcome,
-                    Some(TerminalOutcome::NetworkRetryExhausted { .. })
-                ) && (evidence.submission_phase == SubmissionPhase::Indeterminate
-                    || evidence.terminal_event_observed)
-                {
-                    return Err(checkpoint_invalid(
-                        "network exhaustion cannot contain unsafe submission evidence",
-                    ));
-                }
-                match (&self.cancellation, self.terminal_outcome.as_ref()) {
-                    (
-                        CancellationState::Requested(reason),
-                        Some(TerminalOutcome::Cancelled {
-                            reason: outcome_reason,
-                            ..
-                        }),
-                    ) if reason == outcome_reason => {}
-                    (CancellationState::Requested(_), _) => {
-                        return Err(checkpoint_invalid(
-                            "cancellation state does not match terminal outcome",
-                        ));
-                    }
-                    (CancellationState::NotRequested, Some(TerminalOutcome::Cancelled { .. })) => {
-                        return Err(checkpoint_invalid(
-                            "cancelled outcome is missing its cancellation state",
-                        ));
-                    }
-                    (CancellationState::NotRequested, Some(TerminalOutcome::Succeeded { .. })) => {
-                        return Err(checkpoint_invalid(
-                            "successful outcome belongs to the succeeded phase",
-                        ));
-                    }
-                    (CancellationState::NotRequested, Some(outcome)) => {
-                        if self.last_failure.as_ref() != outcome.failure() {
-                            return Err(checkpoint_invalid(
-                                "terminal failure does not match the last failure",
-                            ));
-                        }
-                    }
-                    (CancellationState::NotRequested, None) => {
-                        return Err(checkpoint_invalid("terminal phase has no outcome"));
-                    }
-                }
-            }
+            Phase::Terminal => self.validate_terminal(expected_active_attempt, evidence)?,
         }
         Ok(())
+    }
+
+    fn validate_terminal(
+        &self,
+        expected_active_attempt: u8,
+        evidence: RecoveryEvidence,
+    ) -> Result<(), AttemptError> {
+        use CancellationState::{NotRequested, Requested};
+        use TerminalOutcome::{
+            Cancelled, Failed, NetworkResumeUnsafe, NetworkRetryExhausted, Succeeded,
+        };
+        let inconsistent = || checkpoint_invalid("terminal phase has inconsistent state");
+        let outcome = self.terminal_outcome.as_ref().ok_or_else(inconsistent)?;
+        // validate_fields already bound the outcome to this checkpoint's attempt.
+        let attempt = outcome.attempt_identity().attempt;
+        let active = attempt == expected_active_attempt;
+        let waiting = self.network_wait_count > 0 && attempt == self.network_wait_count;
+        let valid_attempt = match outcome {
+            Succeeded { .. } | Failed { .. } => active,
+            Cancelled { .. } => active || waiting,
+            NetworkResumeUnsafe { failure, .. } => active || (waiting && failure.retryable()),
+            NetworkRetryExhausted { .. } => {
+                self.network_wait_count == MAX_NETWORK_WAITS && attempt == MAX_ATTEMPTS
+            }
+        };
+        if self.recovery.is_some() || self.revision == 0 || !valid_attempt {
+            return Err(inconsistent());
+        }
+        if matches!(outcome, NetworkRetryExhausted { .. }) && evidence.unsafe_to_resume() {
+            return Err(checkpoint_invalid(
+                "network exhaustion cannot contain unsafe submission evidence",
+            ));
+        }
+        let mismatch = match (self.cancellation, outcome) {
+            (Requested(expected), Cancelled { reason, .. }) if expected == *reason => return Ok(()),
+            (Requested(_), _) => "cancellation state does not match terminal outcome",
+            (NotRequested, Cancelled { .. }) => {
+                "cancelled outcome is missing its cancellation state"
+            }
+            (NotRequested, Succeeded { .. }) => "successful outcome belongs to the succeeded phase",
+            (NotRequested, _) if self.last_failure.as_ref() != outcome.failure() => {
+                "terminal failure does not match the last failure"
+            }
+            (NotRequested, _) => return Ok(()),
+        };
+        Err(checkpoint_invalid(mismatch))
     }
 }
 
