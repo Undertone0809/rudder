@@ -26,7 +26,7 @@ test("keeps UI-only pull requests affected and out of heavy native jobs", () => 
 test("runs docs checks for docs-only pull requests without escalating", () => {
   const plan = createImpactPlan({
     event: "pull_request",
-    files: ["docs/releases.mdx", "doc/engineering/DEVELOPING.md"],
+    files: ["docs/releases.mdx", "docs/README.md"],
   });
 
   assert.equal(plan.fullQualification, false);
@@ -93,18 +93,18 @@ test("keeps the exact authority inventory policy scripts in affected qualificati
   assert.deepEqual(plan.affectedScopes, ["authority-policy"]);
 });
 
-test("keeps policy inventory docs and escalates adjacent or mixed high-risk paths", () => {
+test("groups the machine inventory with its checker and escalates adjacent or mixed high-risk paths", () => {
   const policyAndInventory = createImpactPlan({
     event: "pull_request",
     files: [
       "scripts/rust-backend-authority-inventory.mjs",
       "scripts/rust-backend-authority-inventory.test.mjs",
-      "doc/plans/2026-10-16-rudder-rust-backend-authority-inventory.json",
+      "scripts/rust-backend-authority-inventory.json",
     ],
   });
   assert.equal(policyAndInventory.fullQualification, false);
-  assert.deepEqual(policyAndInventory.changedAreas, ["authority-policy", "docs"]);
-  assert.deepEqual(policyAndInventory.requiredFamilies, ["architecture", "affected", "docs"]);
+  assert.deepEqual(policyAndInventory.changedAreas, ["authority-policy"]);
+  assert.deepEqual(policyAndInventory.requiredFamilies, ["architecture", "affected"]);
 
   for (const files of [
     ["scripts/rust-backend-authority-inventory.mjs", "scripts/other-helper.mjs"],

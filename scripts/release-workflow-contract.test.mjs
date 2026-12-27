@@ -11,7 +11,6 @@ const workflowDir = join(repoRoot, ".github/workflows");
 const testWorkflow = readFileSync(join(workflowDir, "ci.yml"), "utf8");
 const releaseWorkflow = readFileSync(join(workflowDir, "release.yml"), "utf8");
 const docsWorkflow = readFileSync(join(workflowDir, "docs-production.yml"), "utf8");
-const releaseSetup = readFileSync(join(repoRoot, "doc/engineering/RELEASE-AUTOMATION-SETUP.md"), "utf8");
 const nextReleaseScript = readFileSync(join(repoRoot, "scripts/prepare-next-release.mjs"), "utf8");
 const browserAppSmoke = readFileSync(join(repoRoot, "cli/scripts/browser-app-smoke.mjs"), "utf8");
 const releaseMirrorPolicy = join(repoRoot, "scripts/release-mirror-policy.mjs");
@@ -495,21 +494,6 @@ describe("unified delivery workflows", () => {
     expect(recovery).toContain("expected 204");
     expect(recovery).toContain("publicObject.status !== 404");
     expect(recovery).toContain("COS mirror attempt ${attempt}/3");
-  });
-
-  it("documents the complete COS object and multipart permission set", () => {
-    const requiredActions = [
-      "name/cos:HeadObject",
-      "name/cos:GetObject",
-      "name/cos:PutObject",
-      "name/cos:InitiateMultipartUpload",
-      "name/cos:UploadPart",
-      "name/cos:CompleteMultipartUpload",
-      "name/cos:AbortMultipartUpload",
-    ];
-    for (const action of requiredActions) expect(releaseSetup).toContain(action);
-    expect(releaseSetup).toContain("name/cos:GetObject` alone returns `403`");
-    expect(releaseSetup).not.toContain("HEAD` existence check is covered by COS's `GetObject`");
   });
 
   it("gates canary and stable install surfaces on the selected checksum path", () => {

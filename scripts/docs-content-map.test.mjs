@@ -158,7 +158,8 @@ test("manifest schema failures are path-qualified and integrity never dereferenc
   const cases = [
     ["missing examples", (manifest) => { delete manifest.examples; }, "manifest.examples: expected array"],
     ["null files", (manifest) => { manifest.pages[0].files = null; }, "manifest.pages[0].files: expected locale map object"],
-    ["missing contracts", (manifest) => { delete manifest.pages[0].contracts; }, "manifest.pages[0].contracts: expected object"],
+    ["missing sources", (manifest) => { delete manifest.pages[0].source_docs; }, "manifest.pages[0].source_docs: expected array"],
+    ["empty sources", (manifest) => { manifest.pages[0].source_docs = []; }, "manifest.pages[0].source_docs: expected nonempty array"],
     ["unknown page status", (manifest) => { manifest.pages[0].status = "published"; }, "manifest.pages[0].status: unknown page status published"],
     ["bad locale map", (manifest) => { manifest.pages[0].urls.fr = "/fr"; }, "manifest.pages[0].urls.fr: unknown locale"],
     ["malformed redirect policy", (manifest) => { manifest.redirect_policy.legacy_host_redirects[0].environments = ["preview"]; }, "unknown deployment environment preview"],
@@ -192,8 +193,7 @@ test("Batch 2 concepts and how-to guides keep their case-led retrieval structure
     const page = manifest.pages.find((candidate) => candidate.id === pageId);
     assert.equal(page.kind, "concept");
     assert.equal(page.example_ids.length, 1, `${pageId} must declare one continuing case`);
-    assert.ok(page.source_docs.some((source) => source.endsWith(".md")), `${pageId} must cite at least one concrete source document`);
-    assert.ok(page.contracts.primary.length + page.contracts.supporting.length > 0, `${pageId} must declare its owning contracts`);
+    assert.ok(page.source_docs.some((source) => !Object.values(page.files).includes(source)), `${pageId} must cite an independent source`);
     for (const anchors of Object.values(page.anchors)) assert.deepEqual(anchors, conceptAnchors, `${pageId} anchors`);
   }
 
@@ -201,8 +201,7 @@ test("Batch 2 concepts and how-to guides keep their case-led retrieval structure
     const page = manifest.pages.find((candidate) => candidate.id === pageId);
     assert.equal(page.kind, "how_to");
     assert.equal(page.example_ids.length, 1, `${pageId} must declare one case-backed procedure`);
-    assert.ok(page.source_docs.some((source) => source.endsWith(".md")), `${pageId} must cite at least one concrete source document`);
-    assert.ok(page.contracts.primary.length + page.contracts.supporting.length > 0, `${pageId} must declare its owning contracts`);
+    assert.ok(page.source_docs.some((source) => !Object.values(page.files).includes(source)), `${pageId} must cite an independent source`);
     for (const anchors of Object.values(page.anchors)) assert.deepEqual(anchors, howToAnchors, `${pageId} anchors`);
   }
 });
@@ -341,11 +340,11 @@ test("Batch 3 atomically promotes the governance reference and retires transitio
   assert.equal(governance.status, "active");
   assert.equal(governance.llms, true);
   assert.equal(governance.metadata_enforcement, "strict");
-  assert.deepEqual(governance.contracts.primary, [
-    "APPROVAL.GOVERNED.ACTIONS.001",
-    "BUDGET.ENFORCEMENT.001",
-    "ACTIVITY.AUDIT.001",
-  ]);
+  for (const anchors of Object.values(governance.anchors)) {
+    for (const topic of ["approvals", "budgets-and-cost", "activity"]) {
+      assert.ok(anchors.includes(topic), `governance reference must cover ${topic}`);
+    }
+  }
   assert.deepEqual(manifest.transitional_files, []);
 
   for (const relativeFile of [
@@ -357,14 +356,6 @@ test("Batch 3 atomically promotes the governance reference and retires transitio
     "docs/zh/concepts/messenger.mdx",
   ]) {
     assert.equal(fs.existsSync(path.join(REPO_ROOT, relativeFile)), false, `${relativeFile} must be retired`);
-  }
-
-  for (const contractId of governance.contracts.primary) {
-    assert.equal(
-      manifest.contract_ownership.find((ownership) => ownership.id === contractId)?.primary_page,
-      governance.id,
-      `${contractId} must move to the active reference`,
-    );
   }
 
   const docsJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "docs/docs.json"), "utf8"));
@@ -590,30 +581,27 @@ test("integrity reports deterministic missing-file failures", () => {
   assert.ok(errors.some((error) => error.includes("missing file docs/does-not-exist.mdx")));
 });
 
-test("integrity reports URL, anchor, contract, and primary-owner failures", () => {
+test("integrity reports URL, anchor, and source failures", () => {
   const manifest = structuredClone(loadManifest());
   const home = manifest.pages.find((page) => page.id === "home");
   home.urls.en = "/wrong-home";
   home.anchors.en.push("missing-anchor");
-  home.contracts.supporting.push("NOT.A.REAL.CONTRACT.001");
-  manifest.contract_ownership.find((ownership) => ownership.id === "RUN.RESULT.001").supporting_pages.push("home");
-  manifest.contract_ownership.push({ ...manifest.contract_ownership[0] });
+  home.source_docs.push("ui/missing-file.ts", "ui/src", path.relative(REPO_ROOT, process.execPath));
   const errors = collectIntegrityErrors({ manifest });
   assert.ok(errors.some((error) => error.includes("canonical must be")));
   assert.ok(errors.some((error) => error.includes("missing stable anchor #missing-anchor")));
-  assert.ok(errors.some((error) => error.includes("unknown product contract NOT.A.REAL.CONTRACT.001")));
-  assert.ok(errors.some((error) => error.includes("multiple primary owners")));
-  assert.ok(errors.some((error) => error.includes("RUN.RESULT.001: supporting ownership does not match page declarations")));
+  for (const source of home.source_docs.slice(-3)) {
+    assert.ok(errors.includes(`home: expected a source file in this repository: ${source}`));
+  }
 });
 
-test("public contract primary owners must be active", () => {
+test("integrity reports both language files of an unlisted page", () => {
   const manifest = structuredClone(loadManifest());
-  const contractId = "APPROVAL.GOVERNED.ACTIONS.001";
-  const reservedPage = manifest.pages.find((page) => page.id === "approvals-budgets-activity-reference");
-  reservedPage.status = "reserved_batch_3";
-
+  manifest.pages = manifest.pages.filter((page) => page.id !== "approvals-budgets-activity-reference");
   const errors = collectIntegrityErrors({ manifest });
-  assert.ok(errors.some((error) => error === `${contractId}: primary page ${reservedPage.id} must be active or transitional_active`));
+  for (const prefix of ["docs", "docs/zh"]) {
+    assert.ok(errors.includes(`${prefix}/reference/approvals-budgets-activity.mdx: missing from the content map`));
+  }
 });
 
 test("retired transitional files stay empty while malformed entries remain detectable", () => {
@@ -783,9 +771,9 @@ test("conditional host redirects are Vercel-only and never lose host scope in Mi
 });
 
 test("Chinese UI label allowlist is sorted, unique, and covers all rewritten pages", () => {
-  const allowlist = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "doc/engineering/public-docs/ui-label-allowlist.json"), "utf8"));
-  assert.deepEqual(allowlist.labels, [...new Set(allowlist.labels)].sort());
   const manifest = loadManifest();
+  const labels = manifest.zh_ui_labels;
+  assert.deepEqual(labels, [...new Set(labels)].sort());
   const checkedFiles = [
     "docs/zh.mdx",
     "docs/zh/concepts/overview.mdx",
@@ -814,7 +802,7 @@ test("Chinese UI label allowlist is sorted, unique, and covers all rewritten pag
   assert.ok(!uiLabels.includes("todo"), "lowercase status values are code, not UI-label exceptions");
   assert.ok(!uiLabels.includes("PATH"), "all-uppercase syntax is not a UI-label exception");
   for (const label of uiLabels) {
-    assert.ok(allowlist.labels.includes(label), `allowlist is missing ${label}`);
+    assert.ok(labels.includes(label), `allowlist is missing ${label}`);
   }
 
   const allowedBareEnglishTokens = new Set([
@@ -898,12 +886,12 @@ test("alignment classifications suppress only the reviewed content fingerprint",
         status: "active",
         files: { en: "docs/en.mdx", zh: "docs/zh.mdx" },
         source_docs: ["source/fact.md"],
-        contracts: { primary: [], supporting: [] },
         pairing_exception: null,
       }],
     };
     const first = runAlignment({ root, manifest, reviews: { allowed_classifications: ["intentional"], classifications: [] } });
-    const record = first.records[0];
+    const record = first.records.find((item) => item.reminder === "pair: reviewer should compare public facts with source/fact.md");
+    assert.ok(record);
     const reviews = {
       allowed_classifications: ["intentional"],
       classifications: [{ ...record, classification: "intentional", reviewed_revision: "test-revision" }],
@@ -917,63 +905,6 @@ test("alignment classifications suppress only the reviewed content fingerprint",
     assert.ok(runAlignment({ root, manifest, reviews: whitespaceRevision }).warnings.includes(record.reminder));
     fs.writeFileSync(path.join(root, "source/fact.md"), "changed fact\n");
     assert.ok(runAlignment({ root, manifest, reviews }).warnings.includes(record.reminder));
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("alignment fingerprints include registry-resolved contract owner documents", () => {
-  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "rudder-docs-contract-alignment-"));
-  try {
-    fs.mkdirSync(path.join(root, "docs"));
-    fs.mkdirSync(path.join(root, "doc/product"), { recursive: true });
-    fs.writeFileSync(path.join(root, "docs/en.mdx"), "Dashboard facts\n");
-    fs.writeFileSync(path.join(root, "docs/zh.mdx"), "仪表盘事实\n");
-    fs.writeFileSync(
-      path.join(root, "doc/product/registry.yml"),
-      [
-        "contracts:",
-        "  DASHBOARD.SUMMARY.001:",
-        "    owner: product",
-        "    docs:",
-        "      - doc/product/dashboard.md",
-        "",
-      ].join("\n"),
-    );
-    fs.writeFileSync(path.join(root, "doc/product/dashboard.md"), "dashboard contract\n");
-    const manifest = {
-      alignment_reviews: "reviews.json",
-      pages: [{
-        id: "overview",
-        status: "active",
-        files: { en: "docs/en.mdx", zh: "docs/zh.mdx" },
-        source_docs: [],
-        contracts: { primary: ["DASHBOARD.SUMMARY.001"], supporting: [] },
-        pairing_exception: null,
-      }],
-    };
-    const first = runAlignment({
-      root,
-      manifest,
-      reviews: { allowed_classifications: ["false-positive"], classifications: [] },
-    });
-    const reviews = {
-      allowed_classifications: ["false-positive"],
-      classifications: first.records.map((record) => ({
-        ...record,
-        classification: "false-positive",
-        reviewed_revision: "contract-owner-test",
-      })),
-    };
-    assert.equal(runAlignment({ root, manifest, reviews }).warnings.length, 0);
-
-    fs.writeFileSync(path.join(root, "doc/product/dashboard.md"), "changed dashboard contract\n");
-    const changed = runAlignment({ root, manifest, reviews });
-    assert.equal(changed.exitCode, 0);
-    assert.deepEqual(changed.warnings, [
-      "overview: reviewer should compare English and Chinese counterparts",
-      "overview: reviewer should compare public facts with DASHBOARD.SUMMARY.001",
-    ]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

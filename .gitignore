@@ -57,20 +57,13 @@ server/ui-dist/index.html
 .claude/settings.local.json
 .rudder-local/
 /.idea/
-/.agents/*
-!/.agents/skills/
-/.agents/skills/*
-!/.agents/skills/maintainer/
-!/.agents/skills/maintainer/**
-/.agents/skills/maintainer/*-workspace/
-/.agents/skills/maintainer/**/*eval*
-/.agents/skills/maintainer/**/*benchmark*
-/.agents/skills/maintainer/**/.DS_Store
-!/.agents/skills/self-improvement/
-!/.agents/skills/self-improvement/**
-
-# Doc maintenance cursor
-.doc-review-cursor
+/.agents/
+/AGENTS.md
+/CLAUDE.md
+/doc/
+/.doc/
+/design-qa.md
+/releases/pending/
 
 # Playwright
 .playwright-cli/

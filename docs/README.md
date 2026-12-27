@@ -1,8 +1,11 @@
 # Rudder Mintlify Docs
 
-Write paired English and Chinese guides using the [authoring guide](../doc/engineering/PUBLIC_DOCS_AUTHORING.md).
+Write paired English and Chinese guides with matching examples and stable anchors.
 The [content map](../scripts/docs-content-map.yml) records each page pair, its
-implementation sources and stable anchors. Edit both languages together.
+sources and stable anchors. Edit both languages together. List the relevant
+implementation files, tests or published artifacts in `source_docs` using paths
+relative to the repository root. Preserve exact interface labels in Chinese
+guides when they appear in `zh_ui_labels`.
 
 ## Local Development
 
@@ -28,8 +31,7 @@ pnpm docs:alignment
 ```
 
 `docs:alignment` prints review reminders. Compare the two pages with their
-implementation sources. Legacy contract IDs help locate related topics and
-carry no approval requirement.
+listed sources. A change to either page or a source file reopens the reminder.
 
 Check the public docs surface after a deploy:
 

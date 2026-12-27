@@ -1,10 +1,6 @@
 /**
  * @fileoverview Heartbeat run table schema for queued/running/completed agent
  * work, transcript storage pointers, process metadata, and recovery linkage.
- *
- * @see doc/product/domains/execution/agent-runs.md - durable run lifecycle
- * @see doc/product/domains/execution/transcripts-and-results.md - transcript and result persistence
- * @see doc/product/domains/execution/run-admission-and-recovery.md - retry and process-loss recovery
  */
 import type { HeartbeatRunExecutionPhase, RuntimeExecutionAuthority } from "@rudderhq/shared";
 import { sql } from "drizzle-orm";

@@ -859,9 +859,6 @@ export async function execute(ctx: AgentRuntimeExecutionContext): Promise<AgentR
    * Reasoning: assignment/mention heartbeat templates carry issue/comment context so
    * the agent can start useful work on turn one without spending extra tool calls on
    * "what changed?" discovery.
-   *
-   * Traceability:
-   * - doc/engineering/DEVELOPING.md
    */
   const bootstrapPromptTemplate = asString(config.bootstrapPromptTemplate, "");
   const templateData = {

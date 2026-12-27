@@ -1,4 +1,7 @@
 import {
+  type AgentRuntimeExecutionContext,
+  type AgentRuntimeExecutionResult,
+  type AgentRuntimeInvocationMeta,
   RUDDER_BROWSER_MCP_CONTRACT_HASH,
   RUDDER_CORE_MCP_CONTRACT_HASH,
   RUDDER_MCP_CANONICAL_TOOL_CONTRACTS,
@@ -8,6 +11,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { expect, vi } from "vitest";
 
 const FIXTURE_ROOT = path.join(os.tmpdir(), "rudder-browser-mismatch-mcp-fixtures");
 
@@ -122,10 +126,57 @@ export async function installVersionMismatchedDesktopMcp(
   return installDesktopMcpFixture(root, "0.4.5");
 }
 
-export async function installCoreVersionMismatchedDesktopMcp(
+async function installCoreVersionMismatchedDesktopMcp(
   root: string,
 ): Promise<InstalledVersionMismatchedDesktopMcp> {
   return installDesktopMcpFixture(root, "0.4.6", "0.4.5");
+}
+
+// Use each provider's fake CLI to inspect the actual invocation after a failed handshake.
+export async function checkCoreMcpFallback<T>(
+  agentRuntimeType: "codex_local" | "opencode_local" | "claude_local" | "pi",
+  execute: (ctx: AgentRuntimeExecutionContext) => Promise<AgentRuntimeExecutionResult>,
+  writeCommand: (command: string) => Promise<void>,
+  checkCapture: (capture: T, meta: AgentRuntimeInvocationMeta) => void | Promise<void>,
+): Promise<void> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "rudder-core-mismatch-"));
+  const workspace = path.join(root, "workspace");
+  const command = path.join(root, agentRuntimeType.split("_")[0]);
+  const capturePath = path.join(root, "capture.json");
+  const desktop = await installCoreVersionMismatchedDesktopMcp(root);
+  try {
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("RUDDER_OPERATOR_HOME", root);
+    vi.stubEnv("RUDDER_HOME", path.join(root, ".rudder"));
+    vi.stubEnv("RUDDER_INSTANCE_ID", undefined);
+    await fs.mkdir(workspace);
+    await writeCommand(command);
+    let invocation: AgentRuntimeInvocationMeta | undefined;
+    const result = await execute({
+      runId: "run-core-mismatch",
+      agent: { id: "agent-1", orgId: "organization-1", name: "Test", agentRuntimeType, agentRuntimeConfig: {} },
+      runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+      config: {
+        command,
+        cwd: workspace,
+        model: agentRuntimeType === "pi" ? "openai/gpt-test" : "openai/gpt-4.1-mini",
+        env: { RUDDER_TEST_CAPTURE_PATH: capturePath },
+        promptTemplate: "Follow the heartbeat.",
+      },
+      context: {},
+      authToken: "run-jwt-token",
+      onLog: async () => {},
+      onMeta: async (meta) => { invocation = meta; },
+    });
+    expect(result.exitCode, result.errorMessage ?? undefined).toBe(0);
+    if (!invocation) throw new Error("Missing runtime invocation metadata");
+    expect(invocation.rudderMcp?.available).toBe(false);
+    await checkCapture(JSON.parse(await fs.readFile(capturePath, "utf8")), invocation);
+  } finally {
+    desktop.restore();
+    vi.unstubAllEnvs();
+    await fs.rm(root, { recursive: true, force: true });
+  }
 }
 
 export async function readMcpToolNames(input: {

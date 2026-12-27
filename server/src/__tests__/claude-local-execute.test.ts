@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  checkCoreMcpFallback,
   createRuntimeSkillFixture,
   installCanonicalDesktopMcp,
   installVersionMismatchedDesktopMcp,
@@ -1408,6 +1409,15 @@ describe("claude execute", { timeout: 20_000 }, () => {
         else process.env.RUDDER_HOME = previousRudderHome;
         await fs.rm(root, { recursive: true, force: true });
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "starts the agent without Rudder tools after core MCP preflight fails",
+    async () => {
+      await checkCoreMcpFallback<{ managedClaudeMcpConfig: string }>("claude_local", execute, writeFakeClaudeCommand, (capture) => {
+        expect(JSON.parse(capture.managedClaudeMcpConfig).mcpServers).not.toHaveProperty("rudder-tools");
+      });
     },
   );
 

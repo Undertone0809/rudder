@@ -1,10 +1,6 @@
 /**
  * @fileoverview Agent REST routes for identity, runtime configuration,
  * instructions, skills, integrations, sessions, and runtime diagnostics.
- *
- * @see doc/product/domains/agents/identity-config.md - durable agent identity and runtime config
- * @see doc/product/domains/agents/instruction-loading.md - instruction bundle management
- * @see doc/engineering/CLI.md - agent-facing CLI and runtime surfaces
  */
 import { ensureOpenCodeModelConfiguredAndAvailable } from "@rudderhq/agent-runtime-opencode-local/server";
 import { ensurePiModelConfiguredAndAvailable } from "@rudderhq/agent-runtime-pi-local/server";

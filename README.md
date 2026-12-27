@@ -110,7 +110,7 @@ rudder start --server-only
 ### Develop Rudder
 
 Install Node.js 20+, the repository's pinned pnpm and a Rust toolchain with
-2024 edition support. See the [development guide](doc/engineering/DEVELOPING.md#prerequisites).
+2024 edition support.
 
 ```bash
 git clone https://github.com/Undertone0809/rudder
@@ -119,7 +119,7 @@ pnpm install
 pnpm dev
 ```
 
-This opens Desktop against the development runtime. The API and UI normally share [http://localhost:3100](http://localhost:3100). For a second checkout, [isolate its instance](doc/engineering/DEVELOPING.md#concurrent-codex--worktree-development) first.
+This opens Desktop against the development runtime. The API and UI normally share [http://localhost:3100](http://localhost:3100). For a second checkout, run `pnpm rudder worktree init` before `pnpm dev` to isolate its data and ports.
 
 Rudder defaults to embedded PostgreSQL in development. If `DATABASE_URL` is unset, you do not need to provision a separate database.
 
@@ -142,8 +142,7 @@ Every durable piece of work should still answer one question: why does this task
 
 Small, focused pull requests are easiest to review and merge. For larger changes, start with a discussion or clearly scoped issue before implementation.
 
-See the [contributing guide](CONTRIBUTING.md) for checks by change type and
-the [internal index](doc/README.md) for engineering guides and skills.
+See the [contributing guide](CONTRIBUTING.md) for checks by change type and the [docs guide](docs/README.md) for public documentation.
 
 ## Community
 

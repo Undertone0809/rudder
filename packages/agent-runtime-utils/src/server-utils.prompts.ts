@@ -815,9 +815,6 @@ ${ISSUE_ASSIGNEE_EXECUTION_RAIL}`;
  * - Keep platform-owned Issue and Goal execution rails attached to custom personas.
  * - Keep first-turn latency low: include the minimum task context directly in prompt text.
  * - Keep behavior deterministic across runtimes: template selection is centralized here.
- *
- * See also:
- * - doc/engineering/DEVELOPING.md
  */
 export function selectPromptTemplate(
   configuredTemplate: string | undefined,

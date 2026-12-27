@@ -146,10 +146,6 @@ export function createHeartbeatRecoveryHandlers(context: any) {
      *   recovery contract so prompts/runtime behavior stay aligned.
      * - We backfill missing context from the retry chain to recover from older
      *   lossy retry runs without mutating the historical source run rows.
-     *
-     * Traceability:
-     * - doc/product/domains/execution/run-admission-and-recovery.md
-     * - doc/engineering/DEVELOPING.md
      */
     const baseContextSnapshot = await hydrateRecoveryBaseContextSnapshot(run, getRun);
     const recoveryWakeSource = isIssueCommentMentionWake({
@@ -632,7 +628,7 @@ export function createHeartbeatRecoveryHandlers(context: any) {
 
     // Timer admission must match the compact inbox contract. Otherwise hidden
     // Rudder rows can wake an agent that immediately sees no work.
-    // Traceability: doc/plans/2026-05-30-heartbeat-inbox-admission.md
+
     const reviewerIssues = await issuesSvc.list(agent.orgId, {
       reviewerAgentId: agent.id,
       includeAutomationExecutions: true,
