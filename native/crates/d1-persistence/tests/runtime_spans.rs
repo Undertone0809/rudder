@@ -1007,3 +1007,216 @@ async fn conversation_reader_pages_summarizes_cutoffs_and_side_chat_access() {
         Err(Error::Http(403, _))
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn historical_reply_replays_only_the_owning_legacy_chat_and_accepted_events() {
+    let database = Database::start().await;
+    let pool = &database.pool;
+    seed_access(pool).await;
+    seed_chat(pool, CHAT, "chat", USER).await;
+    seed_chat(pool, CHAT_TWO, "chat", USER).await;
+    let owner = actor(USER, ORG, "legacy-owner");
+    let other = actor(OTHER_USER, ORG, "legacy-other");
+    let user_message = Uuid::new_v4().to_string();
+    let reply = Uuid::new_v4().to_string();
+    let generation = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO heartbeat_runs(id, org_id, agent_id, status, invocation_source, chat_conversation_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'succeeded', 'chat', $4::uuid)",
+    )
+    .bind(RUN).bind(ORG).bind(CEO).bind(CHAT).execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO chat_messages(id, org_id, conversation_id, role, body, run_id)
+         VALUES ($1::uuid,$3::uuid,$4::uuid,'user','First',NULL),
+                ($2::uuid,$3::uuid,$4::uuid,'assistant','Reply',$5::uuid)",
+    )
+    .bind(&user_message)
+    .bind(&reply)
+    .bind(ORG)
+    .bind(CHAT)
+    .bind(RUN)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_message_transcript_entries(org_id,message_id,entry_seq,payload)
+         VALUES($1::uuid,$2::uuid,0,$3::jsonb)",
+    )
+    .bind(ORG)
+    .bind(&reply)
+    .bind(json!({"kind":"assistant","text":"detached"}))
+    .execute(pool)
+    .await
+    .unwrap();
+    let list = Request::ReadConversationMessages {
+        conversation_id: CHAT.into(),
+        limit: 20,
+        cursor: None,
+        include_transcript: true,
+    };
+    let trace = |after_seq| Request::ReadMessageTranscript {
+        conversation_id: CHAT.into(),
+        message_id: reply.clone(),
+        after_seq,
+        limit: 1,
+    };
+    let read = execute(pool, &owner, ORG, &trace(0))
+        .await
+        .expect("read detached legacy reply");
+    assert_eq!(read["transcript"][0]["text"], "detached");
+    for request in [&list, &trace(0)] {
+        assert!(execute(pool, &other, ORG, request).await.is_err());
+        assert!(execute(pool, &owner, OTHER, request).await.is_err());
+    }
+    sqlx::query(
+        "INSERT INTO chat_generations
+                 (id, org_id, conversation_id, status, attempt_epoch, accepted_through_seq)
+                 VALUES ($1::uuid,$2::uuid,$3::uuid,'completed',1,2)",
+    )
+    .bind(&generation)
+    .bind(ORG)
+    .bind(CHAT)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (seq, text) in [
+        (1, "accepted first"),
+        (2, "accepted second"),
+        (3, "outside cutoff"),
+    ] {
+        sqlx::query("INSERT INTO chat_generation_events
+              (org_id, generation_id, generation_seq, attempt_epoch, event_kind, payload, assistant_message_id, run_id)
+              VALUES ($1::uuid,$2::uuid,$3,1,'transcript',$4::jsonb,$5::uuid,$6::uuid)")
+            .bind(ORG).bind(&generation).bind(seq)
+            .bind(json!({"entry":{"kind":"assistant","text":text}})).bind(&reply).bind(RUN)
+            .execute(pool).await.unwrap();
+    }
+    let messages = execute(pool, &owner, ORG, &list)
+        .await
+        .expect("project accepted events");
+    let assistant = messages["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == reply)
+        .unwrap();
+    assert_eq!(assistant["generationId"], generation);
+    assert_eq!(assistant["transcriptSummary"]["entryCount"], 2);
+    assert_eq!(assistant["transcript"].as_array().unwrap().len(), 2);
+    let first = execute(pool, &owner, ORG, &trace(0)).await.unwrap();
+    assert_eq!(first["reader"]["nextCursor"], "1");
+    assert_eq!(first["transcript"][0], assistant["transcript"][0]);
+    let next = execute(pool, &owner, ORG, &trace(1)).await.unwrap();
+    assert_eq!(next["transcript"][0]["text"], "accepted second");
+    assert_eq!(next["reader"]["nextCursor"], Value::Null);
+    assert_eq!(
+        execute(pool, &owner, ORG, &trace(2)).await.unwrap()["transcript"],
+        json!([])
+    );
+    sqlx::query("UPDATE heartbeat_runs SET chat_conversation_id=$2::uuid WHERE id=$1::uuid")
+        .bind(RUN)
+        .bind(CHAT_TWO)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        execute(pool, &owner, ORG, &list).await,
+        Err(Error::Http(409, _))
+    ));
+    assert!(matches!(
+        execute(pool, &owner, ORG, &trace(0)).await,
+        Err(Error::Http(404, _))
+    ));
+    sqlx::query("UPDATE chat_messages SET run_id=NULL WHERE id=$1::uuid")
+        .bind(&reply)
+        .execute(pool)
+        .await
+        .unwrap();
+    execute(pool, &owner, ORG, &list)
+        .await
+        .expect("read old unlinked transcript");
+    ensure_binding(pool, &owner, CHAT).await;
+    assert!(matches!(
+        execute(pool, &owner, ORG, &trace(0)).await,
+        Err(Error::Http(404, _))
+    ));
+    assert!(matches!(
+        execute(pool, &owner, ORG, &list).await,
+        Err(Error::Http(409, _))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_owner_is_checked_before_paging_and_failed_turns_remain_readable() {
+    let database = Database::start().await;
+    let pool = &database.pool;
+    seed_access(pool).await;
+    seed_chat(pool, CHAT, "chat", USER).await;
+    let owner = actor(USER, ORG, "old-owner");
+    let other = actor(OTHER_USER, ORG, "old-other");
+    let id = Uuid::new_v4().to_string();
+    let turn = Uuid::new_v4().to_string();
+    sqlx::query(
+      "INSERT INTO chat_messages(id,org_id,conversation_id,role,body,status,chat_turn_id,created_at)
+       VALUES(gen_random_uuid(),$1::uuid,$2::uuid,'user','private','completed',$3::uuid,now()-interval '1s'),
+             ($4::uuid,$1::uuid,$2::uuid,'assistant','setup failed','failed',$3::uuid,now())"
+    ).bind(ORG).bind(CHAT).bind(&turn).bind(&id).execute(pool).await.unwrap();
+    let list = |limit| Request::ReadConversationMessages {
+        conversation_id: CHAT.into(),
+        limit,
+        cursor: None,
+        include_transcript: false,
+    };
+    assert!(matches!(
+        execute(pool, &other, ORG, &list(1)).await,
+        Err(Error::Http(404, _))
+    ));
+    let result = execute(pool, &owner, ORG, &list(2)).await.unwrap();
+    assert_eq!(result["messages"][1]["status"], "failed");
+    sqlx::query("UPDATE chat_messages SET turn_variant=1 WHERE id=$1::uuid")
+        .bind(&id)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        execute(pool, &owner, ORG, &list(2)).await,
+        Err(Error::Http(409, _))
+    ));
+    let embedded = json!({"__chatTranscript":[{"kind":"assistant","text":"one"},{"kind":"assistant","text":"two"}]});
+    sqlx::query("UPDATE chat_messages SET status='completed',structured_payload=$2::jsonb WHERE id=$1::uuid")
+        .bind(&id).bind(embedded).execute(pool).await.unwrap();
+    let page = |after_seq| Request::ReadMessageTranscript {
+        conversation_id: CHAT.into(),
+        message_id: id.clone(),
+        after_seq,
+        limit: 1,
+    };
+    let first = execute(pool, &owner, ORG, &page(0)).await.unwrap();
+    assert_eq!(
+        first["transcript"],
+        json!([{"kind":"assistant","text":"one"}])
+    );
+    assert_eq!(first["reader"]["revision"], 1);
+    assert_eq!(first["reader"]["nextCursor"], "1");
+    let second = execute(pool, &owner, ORG, &page(1)).await.unwrap();
+    assert_eq!(second["transcript"][0]["text"], "two");
+    assert_eq!(second["reader"]["nextCursor"], Value::Null);
+    sqlx::query(
+        "INSERT INTO chat_message_transcript_entries(org_id,message_id,entry_seq,payload)
+                 VALUES($1::uuid,$2::uuid,0,$3::jsonb)",
+    )
+    .bind(ORG)
+    .bind(&id)
+    .bind(json!({"kind":"assistant","text":"new"}))
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        execute(pool, &owner, ORG, &page(0)).await.unwrap()["transcript"][0]["text"],
+        "new"
+    );
+    assert_eq!(
+        execute(pool, &owner, ORG, &page(1)).await.unwrap()["transcript"],
+        json!([])
+    );
+}

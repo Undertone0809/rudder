@@ -11,7 +11,7 @@ import {
   sanitizeChatStructuredPayload,
   type ChatMessage,
 } from "@rudderhq/shared";
-import { and, desc, eq, gt, gte, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, gte, isNull, or } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { conflict, notFound, unprocessable } from "../errors.js";
 import { validateCanonicalChatInlineAnnotations } from "./chat-inline-annotation-validation.js";
@@ -60,7 +60,9 @@ export function createChatMessageMutationLookup(
     orgId: string,
     conversationId: string,
     clientMutationId: string,
+    acceptedFirstMessageId?: string,
   ) {
+    const keyed = eq(chatMessages.clientMutationId, clientMutationId);
     const row = await db
       .select({
         id: chatMessages.id,
@@ -72,7 +74,10 @@ export function createChatMessageMutationLookup(
         eq(chatMessages.orgId, orgId),
         eq(chatMessages.conversationId, conversationId),
         eq(chatMessages.role, "user"),
-        eq(chatMessages.clientMutationId, clientMutationId),
+        // Older conversations kept the initial key only on the conversation.
+        acceptedFirstMessageId
+          ? and(eq(chatMessages.id, acceptedFirstMessageId), or(keyed, isNull(chatMessages.clientMutationId)))
+          : keyed,
       ))
       .limit(1)
       .then((rows) => rows[0] ?? null);
@@ -89,6 +94,7 @@ export function createChatMessageMutationLookup(
           eq(chatMessages.role, "assistant"),
           eq(chatMessages.status, "failed"),
           eq(chatMessages.chatTurnId, row.chatTurnId),
+          eq(chatMessages.turnVariant, message.turnVariant),
           isNull(chatMessages.supersededAt),
         ))
         .orderBy(desc(chatMessages.createdAt))

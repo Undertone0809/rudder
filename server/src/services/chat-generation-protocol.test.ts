@@ -195,6 +195,25 @@ describe("chatGenerationProtocolService", () => {
     return generation;
   }
 
+  it("replays only the original failure when a legacy first turn has no message key", async () => {
+    const { orgId, conversationId } = await seedGeneration();
+    const chats = chatService(db);
+    const key = randomUUID();
+    await db.update(chatConversations).set({ initialClientMutationId: key })
+      .where(eq(chatConversations.id, conversationId));
+    const turn = { orgId, conversationId, chatTurnId: randomUUID() };
+    const [first, failure] = await db.insert(chatMessages).values([
+      { ...turn, role: "user", body: "First turn" },
+      { ...turn, role: "assistant", status: "failed", body: "Original error" },
+      { ...turn, role: "assistant", status: "failed", body: "Newer error", turnVariant: 1, createdAt: new Date(Date.now() + 1000) },
+    ]).returning();
+    const lookup = chats.getUserMessageMutationByClientMutationId;
+    expect(await lookup(orgId, conversationId, key)).toBeNull();
+    expect(await lookup(orgId, conversationId, key, first!.id)).toMatchObject({
+      message: { id: first!.id }, failure: { id: failure!.id, body: "Original error" },
+    });
+  });
+
   it("keeps a new generation ownerless across slow preparation until a runtime attempt begins", async () => {
     const scope = await seedGeneration();
     await db.delete(chatGenerations).where(eq(chatGenerations.id, scope.id));
