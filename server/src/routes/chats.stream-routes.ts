@@ -423,6 +423,7 @@ export function registerChatStreamRoutes(ctx: ChatStreamRouteContext) {
         structuredPayload: failurePayload,
         replyingAgentId: conversation.preferredAgentId,
         chatTurnId: persistedUserMessage!.chatTurnId,
+        turnVariant: persistedUserMessage!.turnVariant,
       });
       await logChatMessagesAdded(conversation, [failedMessage], {
         actorType: "system",
@@ -1174,14 +1175,10 @@ export function registerChatStreamRoutes(ctx: ChatStreamRouteContext) {
     const conversation = await assistantSvc.enrichConversation(current) as ChatConversation;
     if (accepted.replayed && parsed.data.clientMutationId) {
       const replay = await svc.getUserMessageMutationByClientMutationId(
-        draft.orgId, conversation.id, parsed.data.clientMutationId,
+        draft.orgId, conversation.id, parsed.data.clientMutationId, accepted.message.id,
       );
-      const message = replay?.message ?? await svc.getMessage(conversation.id, accepted.message.id);
-      if (!message || message.id !== accepted.message.id) throw conflict("Initial chat message is unavailable");
-      return writeChatStreamReplay({ response: res, writeStreamEvent, conversation }, {
-        message,
-        failure: replay?.failure,
-      });
+      if (!replay) throw conflict("Initial chat message is unavailable");
+      return writeChatStreamReplay({ response: res, writeStreamEvent, conversation }, replay);
     }
     (req.params as Record<string, string>).id = conversation.id;
     (req as any).atomicFirstTurn = {

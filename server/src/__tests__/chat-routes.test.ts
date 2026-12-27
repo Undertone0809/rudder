@@ -1679,7 +1679,7 @@ describe("chat routes", { retry: 2 }, () => {
       .send({ body: "Replay", clientMutationId: "  first-key  ", planMode: true });
     expect(res.status).toBe(200);
     expect(mockChatService.getUserMessageMutationByClientMutationId).toHaveBeenCalledWith(
-      "organization-1", conversation.id, "first-key",
+      "organization-1", conversation.id, "first-key", message.id,
     );
     expect(res.text.trim().split("\n").map((line: string) => JSON.parse(line))).toMatchObject([
       { type: "ack", conversation: { id: conversation.id, isPinned: true, contextLinks: [] }, userMessage: { id: message.id } },
@@ -2034,7 +2034,7 @@ describe("chat routes", { retry: 2 }, () => {
 
   it("keeps a non-first-turn startup failure visible when the same send mutation is retried", async () => {
     const conversation = createConversation();
-    const userMessage = createMessage("message-user", "user", "message", "Retry after startup failure");
+    const userMessage = { ...createMessage("message-user", "user", "message", "Retry after startup failure"), turnVariant: 2 };
     const failedMessage = {
       ...createMessage("message-failed", "assistant", "message", "The assistant reply could not be completed. Rudder saved this attempt for diagnostics; retry when ready."),
       status: "failed",
@@ -2067,6 +2067,7 @@ describe("chat routes", { retry: 2 }, () => {
       role: "assistant",
       status: "failed",
       chatTurnId: userMessage.chatTurnId,
+      turnVariant: userMessage.turnVariant,
     }));
 
     const retryResponse = await request(createApp())
