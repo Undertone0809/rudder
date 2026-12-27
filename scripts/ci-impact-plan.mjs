@@ -11,6 +11,24 @@ export const FULL_QUALIFICATION_FAMILIES = [
   "desktop",
 ];
 
+const FOUNDATION_REUSE_PATHS = new Set([
+  ".github/workflows/desktop-foundation-reuse-acceptance.yml",
+  ".github/workflows/release.yml",
+  "desktop/package.json",
+  "desktop/scripts/archive.mjs",
+  "desktop/scripts/archive.test.mjs",
+  "desktop/scripts/build.mjs",
+  "desktop/scripts/dist.mjs",
+  "desktop/scripts/stage-native.mjs",
+  "desktop/scripts/stage-native.test.mjs",
+  "scripts/desktop-foundation-reuse-acceptance.mjs",
+  "scripts/desktop-foundation-reuse-acceptance.test.mjs",
+]);
+
+export function requiresFoundationReuse(plan) {
+  return plan.event === "pull_request" && plan.changedPaths.some((file) => FOUNDATION_REUSE_PATHS.has(file));
+}
+
 const DOCS_TOOL_PATHS = new Set([
   "scripts/docs-analytics.test.mjs",
   "scripts/docs-content-map.mjs",
@@ -246,6 +264,7 @@ function writeGithubOutputs(path, plan) {
     run_docs: String(plan.requiredFamilies.includes("docs")),
     run_verify: String(plan.requiredFamilies.includes("verify")),
     run_native: String(plan.requiredFamilies.includes("native")),
+    run_foundation_reuse: String(requiresFoundationReuse(plan)),
     run_desktop: String(plan.requiredFamilies.includes("desktop")),
   };
   writeFileSync(path, `${Object.entries(outputs).map(([key, value]) => `${key}=${value}`).join("\n")}\n`);

@@ -46,6 +46,10 @@ jobs:
       run_docs: ${{ steps.impact.outputs.run_docs }}
       run_verify: ${{ steps.impact.outputs.run_verify }}
       run_native: ${{ steps.impact.outputs.run_native }}
+      run_foundation_reuse: >-
+        ${{ github.repository == 'Undertone0809/rudder' && github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            steps.impact.outputs.run_foundation_reuse == 'true' }}
       run_desktop: ${{ steps.impact.outputs.run_desktop }}
     steps:
       - uses: actions/checkout@v6
@@ -144,7 +148,7 @@ jobs:
           fi
 
       - name: Test qualification routing
-        run: node --test scripts/ci-impact-plan.test.mjs scripts/ci-workflow-contract.test.mjs
+        run: node --test scripts/ci-impact-plan.test.mjs scripts/ci-workflow-contract.test.mjs scripts/desktop-foundation-reuse-acceptance.test.mjs
 
       - name: Select deterministic qualification profile
         id: impact
@@ -941,6 +945,18 @@ jobs:
           RUDDER_NATIVE_PROCESS_HOST_PATH: ${{ github.workspace }}/desktop/.packaged/native/aarch64-apple-darwin/rudder-process-host
         run: pnpm exec playwright test --config tests/e2e/playwright.config.ts tests/e2e/issue-active-run-steer.spec.ts
 
+  foundation-reuse:
+    name: Foundation reuse
+    needs: [plan, server-foundation-artifacts]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      needs.plan.outputs.run_foundation_reuse == 'true' &&
+      needs.server-foundation-artifacts.result == 'success'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/desktop-foundation-reuse-acceptance.yml
+
   qualification-summary:
     name: Qualification summary
     needs:
@@ -952,6 +968,7 @@ jobs:
       - native-foundations
       - server-foundation-artifacts
       - desktop-packaged-smoke
+      - foundation-reuse
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -971,6 +988,8 @@ jobs:
           VERIFY_RESULT: ${{ needs.verify.result }}
           NATIVE_RESULT: ${{ needs.native-foundations.result }}
           SERVER_FOUNDATION_RESULT: ${{ needs.server-foundation-artifacts.result }}
+          FOUNDATION_REUSE_REQUIRED: ${{ needs.plan.outputs.run_foundation_reuse }}
+          FOUNDATION_REUSE_RESULT: ${{ needs.foundation-reuse.result }}
           DESKTOP_RESULT: ${{ needs.desktop-packaged-smoke.result }}
         run: |
           set -euo pipefail
@@ -982,6 +1001,11 @@ jobs:
           echo "comparison_sha=$COMPARISON_SHA"
           echo "plan_digest=$PLAN_DIGEST"
           echo "server_foundation_artifacts=$SERVER_FOUNDATION_RESULT"
+          echo "foundation_reuse=$FOUNDATION_REUSE_RESULT"
+          case "$FOUNDATION_REUSE_REQUIRED:$FOUNDATION_REUSE_RESULT" in
+            true:success|false:skipped) ;;
+            *) echo "Unexpected foundation reuse result for selected=$FOUNDATION_REUSE_REQUIRED" >&2; exit 1 ;;
+          esac
           result_for() {
             case "$1" in
               architecture) echo "$ARCHITECTURE_RESULT" ;;
