@@ -1849,7 +1849,7 @@ function ChatWorkspace() { const { conversationId } = useParams<{ conversationId
           setStreamDraftForChat(
             activeStreamScopeKey ?? chatGenerationScopeKey(selectedOrganizationId, createdConversation),
             (current) => current?.streamKey === streamKey
-              ? { ...current, state: "waiting_for_network" }
+              ? { ...current, state: "recovery_required" }
               : current,
           );
           pushToast({
@@ -2205,7 +2205,7 @@ function ChatWorkspace() { const { conversationId } = useParams<{ conversationId
         networkWaiting = false;
         if (streamScopeKey) {
           setStreamDraftForChat(streamScopeKey, (current) => current?.streamKey === activeStreamKey
-            ? { ...current, state: "waiting_for_network" }
+            ? { ...current, state: "recovery_required" }
             : current);
         }
         pushToast({

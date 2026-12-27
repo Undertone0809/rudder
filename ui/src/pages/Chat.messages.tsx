@@ -3251,9 +3251,10 @@ export function AssistantDraftItem({
 }) {
   const streamingActive = state === "streaming" || state === "tool_busy" || state === "finalizing";
   const waitingForNetwork = state === "waiting_for_network";
+  const recoveryRequired = state === "recovery_required";
   const statusLabel = streamingActive ? null : assistantStateLabel(state);
 
-  if (!body.trim() && !streamingActive && !waitingForNetwork) {
+  if (!body.trim() && !streamingActive && !waitingForNetwork && !recoveryRequired) {
     return null;
   }
 
@@ -3279,7 +3280,7 @@ export function AssistantDraftItem({
               skillReferences={skillReferences}
               onMarkdownLinkClick={onMarkdownLinkClick}
             />
-          ) : waitingForNetwork ? null : (
+          ) : waitingForNetwork || recoveryRequired ? null : (
             <TextDots text={localizeText("Thinking")} className="text-muted-foreground" />
           )}
         </div>
