@@ -1,4 +1,5 @@
 //! Shared explicit operator contract; never invoked by read-only preflight.
+use crate::apply::{MAX_EXPANDED_SQL, MAX_RECOVERY_POINT_BYTES};
 use crate::{
     MigrationApplyService, MigrationPreflightReport, MigrationPreflightService,
     MigrationPreflightStatus, MigrationRecoveryPointReceipt,
@@ -33,7 +34,6 @@ use std::os::unix::process::CommandExt;
 
 const SCHEMA: &str = "rudder.migration-apply/v1";
 const MAX_INPUT: u64 = 256 * 1024;
-const MAX_BACKUP: u64 = 4 * 1024 * 1024 * 1024;
 const BACKUP_JOURNAL_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) type BackupJournalLookupFuture<'a> =
@@ -984,21 +984,18 @@ async fn create_backup_with_environment_cancellable(
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "clock_invalid")?
         .as_nanos();
-    let filename = format!("pre-migration-{stamp}-{}.sql", std::process::id());
+    let filename = format!("pre-migration-{stamp}-{}.sql.gz", std::process::id());
     let final_path = directory.join(&filename);
-    let partial = directory.join(format!("{filename}.partial"));
     if cancellation.is_cancelled() {
         return Err("operation_aborted");
     }
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&partial).map_err(|_| "backup_file_failed")?;
-    writeln!(file, "-- Rudder database backup\n-- Full PostgreSQL SQL dump follows; retain until upgrade acceptance.").map_err(|_| "backup_file_failed")?;
+    // Own just this private temporary file. Dropping the future also cleans
+    // up after a timeout, a failed spawn or a cancelled migration.
+    let partial = tempfile::Builder::new()
+        .prefix(".pre-migration-")
+        .suffix(".sql.gz.partial")
+        .tempfile_in(directory)
+        .map_err(|_| "backup_file_failed")?;
     // Connection credentials remain in the child environment, never argv or
     // logs. The full dump includes the journal and all application schemas.
     let mut command = Command::new(binary);
@@ -1012,7 +1009,7 @@ async fn create_backup_with_environment_cancellable(
     )?);
     #[cfg(unix)]
     command.as_std_mut().process_group(0);
-    let mut child = match command
+    let mut child = command
         .args([
             "--format=plain",
             "--no-owner",
@@ -1020,71 +1017,97 @@ async fn create_backup_with_environment_cancellable(
             "--no-password",
         ])
         .stdin(Stdio::null())
-        .stdout(Stdio::from(file))
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-    {
-        Ok(child) => child,
-        Err(_) => {
-            // Drop the command's output handle before unlinking on Windows.
-            drop(command);
-            fs::remove_file(&partial).map_err(|_| "backup_partial_cleanup_failed")?;
-            return Err("backup_process_failed");
-        }
-    };
-    // Release the command's configured output file handle before any later
-    // partial-backup cleanup (notably on Windows).
-    drop(command);
+        .map_err(|_| "backup_process_failed")?;
     #[cfg(unix)]
     let mut process_group = BackupProcessGroup::new(child.id().ok_or("backup_process_failed")?)
         .map_err(|_| "backup_process_failed")?;
-    let started = tokio::time::Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|_| "backup_process_failed")? {
-            break status;
-        }
-        let too_large = fs::metadata(&partial)
-            .map_err(|_| "backup_read_failed")?
-            .len()
-            > MAX_BACKUP;
-        if too_large || started.elapsed() > Duration::from_secs(600) {
+    let stdout = child.stdout.take().ok_or("backup_process_failed")?;
+    let (file, partial) = partial.into_parts();
+    // Drain stdout before waiting, with one deadline for both phases. The
+    // process guard stays armed until the direct child has been reaped.
+    let result = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err("operation_aborted"),
+        _ = tokio::time::sleep(Duration::from_secs(600)) => Err("backup_timeout"),
+        result = async {
+            stream_backup(stdout, tokio::fs::File::from_std(file), MAX_EXPANDED_SQL, MAX_RECOVERY_POINT_BYTES).await?;
+            child.wait().await.map_err(|_| "backup_process_failed")
+        } => result,
+    };
+    let status = match result {
+        Ok(status) => status,
+        Err(reason) => {
             #[cfg(unix)]
             process_group
                 .terminate_remaining()
                 .map_err(|_| "backup_process_cleanup_failed")?;
             let _ = child.kill().await;
             let _ = child.wait().await;
-            return Err(if too_large {
-                "backup_size_invalid"
-            } else {
-                "backup_timeout"
-            });
-        }
-        tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => {
-                #[cfg(unix)]
-                process_group
-                    .terminate_remaining()
-                    .map_err(|_| "backup_process_cleanup_failed")?;
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                let _ = fs::remove_file(&partial);
-                return Err("operation_aborted");
-            }
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            return Err(reason);
         }
     };
     #[cfg(unix)]
     process_group.disarm();
     if !status.success() {
-        fs::remove_file(&partial).map_err(|_| "backup_partial_cleanup_failed")?;
         return Err("backup_process_failed");
     }
     tokio::task::spawn_blocking(move || finish_backup(&partial, &final_path))
         .await
         .map_err(|_| "backup_finalize_failed")?
+}
+
+const SQL_HEADER: &[u8] = b"-- Rudder database backup\n-- Full PostgreSQL SQL dump follows; retain until upgrade acceptance.\n";
+
+async fn stream_backup(
+    mut input: impl tokio::io::AsyncRead + Unpin,
+    mut output: impl tokio::io::AsyncWrite + Unpin,
+    max_sql: u64,
+    max_stored: u64,
+) -> Result<(), &'static str> {
+    use flate2::{Compression, write::GzEncoder};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Keep only a chunk and the compressor window resident. Never stage the
+    // uncompressed dump, even temporarily, on the user's disk.
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    let mut buffer = vec![0; 128 * 1024];
+    buffer[..SQL_HEADER.len()].copy_from_slice(SQL_HEADER);
+    let mut count = SQL_HEADER.len();
+    let mut sql_bytes = 0_u64;
+    let mut stored_bytes = 0_u64;
+    loop {
+        sql_bytes += count as u64;
+        if sql_bytes > max_sql {
+            return Err("backup_size_invalid");
+        }
+        if count == 0 {
+            gzip.try_finish().map_err(|_| "backup_file_failed")?;
+        } else {
+            gzip.write_all(&buffer[..count])
+                .map_err(|_| "backup_file_failed")?;
+        }
+        let chunk = gzip.get_mut();
+        stored_bytes += chunk.len() as u64;
+        if stored_bytes > max_stored {
+            return Err("backup_size_invalid");
+        }
+        output
+            .write_all(chunk)
+            .await
+            .map_err(|_| "backup_file_failed")?;
+        chunk.clear();
+        if count == 0 {
+            return output.flush().await.map_err(|_| "backup_file_failed");
+        }
+        count = input
+            .read(&mut buffer)
+            .await
+            .map_err(|_| "backup_read_failed")?;
+    }
 }
 
 fn backup_process_environment(
@@ -1129,7 +1152,7 @@ fn finish_backup(
         .open(partial)
         .map_err(|_| "backup_read_failed")?;
     let size = file.metadata().map_err(|_| "backup_read_failed")?.len();
-    if size == 0 || size > MAX_BACKUP {
+    if size == 0 || size > MAX_RECOVERY_POINT_BYTES {
         drop(file);
         fs::remove_file(partial).map_err(|_| "backup_partial_cleanup_failed")?;
         return Err("backup_size_invalid");
@@ -1475,6 +1498,31 @@ mod tests {
         "-- Rudder database backup\n-- PostgreSQL database dump\nCREATE TABLE drizzle.__drizzle_migrations (id integer, hash text, created_at bigint);\nCOPY drizzle.__drizzle_migrations (id, hash, created_at) FROM stdin;\n1\tabc\t1000\n\\.\n-- PostgreSQL database dump complete\n"
     }
 
+    #[tokio::test]
+    async fn streaming_dump_retains_large_rows_and_bounds_both_sizes() {
+        let mut sql = vec![b'x'; 1024 * 1024];
+        sql.push(b'\n');
+        sql.extend_from_slice(complete_operator_dump().as_bytes());
+        let size = (SQL_HEADER.len() + sql.len()) as u64;
+        let mut archive = Vec::new();
+        stream_backup(sql.as_slice(), &mut archive, size, 64 * 1024)
+            .await
+            .unwrap();
+        let mut restored = Vec::new();
+        flate2::read::GzDecoder::new(&archive[..])
+            .read_to_end(&mut restored)
+            .unwrap();
+        assert_eq!(restored, [SQL_HEADER, &sql].concat());
+        for (max_sql, max_stored) in [(size - 1, 64 * 1024), (size, archive.len() as u64 - 1)] {
+            let mut out = Vec::new();
+            assert_eq!(
+                stream_backup(sql.as_slice(), &mut out, max_sql, max_stored).await,
+                Err("backup_size_invalid")
+            );
+            assert!(out.len() as u64 <= max_stored);
+        }
+    }
+
     #[test]
     fn recovery_publication_requires_valid_dump_and_preserves_neighbor() {
         let temp = tempfile::tempdir().unwrap();
@@ -1622,7 +1670,22 @@ mod tests {
         )
         .await
         .unwrap();
-        let output = fs::read_to_string(receipt.path).unwrap();
+        assert!(receipt.path.to_string_lossy().ends_with(".sql.gz"));
+        assert_eq!(
+            fs::metadata(&receipt.path).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert_eq!(
+            fs::read_dir(receipt.path.parent().unwrap())
+                .unwrap()
+                .count(),
+            1
+        );
+        assert!(crate::apply::validate_recovery_point(&receipt).is_ok());
+        let mut output = String::new();
+        flate2::read::GzDecoder::new(File::open(receipt.path).unwrap())
+            .read_to_string(&mut output)
+            .unwrap();
 
         assert!(output.contains("APP_SECRET=unset"));
         assert!(output.contains("CUSTOM_SECRET=unset"));

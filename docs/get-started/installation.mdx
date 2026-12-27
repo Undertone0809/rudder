@@ -90,6 +90,20 @@ When an update is ready while an Agent is still working, choose **Update when
 idle** to let the run finish. Choose **Stop runs and update now** only when it is
 safe to cancel the active work.
 
+## Database recovery points
+
+Before an upgrade changes an existing database, the migration operator saves a
+full PostgreSQL dump in the instance's backup directory. A launch with no
+pending changes creates no new dump. Keep the recovery point private until
+you have verified the upgrade. Back up workspace files separately.
+
+New recovery points use `pre-migration-*.sql.gz`. For a restore drill, run
+`gzip -t <file.sql.gz>`, decompress a copy with `gzip -dk <file.sql.gz>`,
+then use `psql -X -v ON_ERROR_STOP=1 -d <empty-database> -f <file.sql>`
+against a separate empty database. Replace each placeholder with your own
+value. Older `.sql` recovery points already contain plain SQL. The operator
+leaves existing recovery points in place.
+
 ## Uninstall Rudder
 
 Finish active runs, then quit Desktop. Closing the window can leave it running
