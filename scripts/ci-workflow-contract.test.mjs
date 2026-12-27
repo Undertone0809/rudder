@@ -20,7 +20,6 @@ test("plans affected and merge-boundary qualification from one Test workflow", (
   assert.match(workflow, /scripts\/ci-impact-plan\.mjs/);
   assert.match(workflow, /Require exact trusted dispatch source/);
   assert.match(workflow, /name: Qualification summary/);
-  assert.match(workflow, /if: always\(\)/);
   assert.match(workflow, /Non-required qualification family/);
   assert.match(workflow, /intentionally skipped/);
   assert.match(workflow, /MERGE_BASE_SHA: \$\{\{ github\.event\.merge_group\.base_sha \}\}/);

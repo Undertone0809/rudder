@@ -933,7 +933,8 @@ jobs:
       - native-foundations
       - server-foundation-artifacts
       - desktop-packaged-smoke
-    if: always()
+    # Report failed families, but let a superseding push release the PR slot.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Require the selected qualification families
